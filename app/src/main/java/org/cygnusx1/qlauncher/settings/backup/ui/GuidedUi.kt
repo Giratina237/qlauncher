@@ -76,6 +76,8 @@ import androidx.compose.ui.unit.dp
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import org.cygnusx1.qlauncher.ui.components.onPointerHover
+import org.cygnusx1.qlauncher.ui.components.pointerTap
 import org.cygnusx1.qlauncher.ui.settings.GuidedDimens
 import org.cygnusx1.qlauncher.ui.settings.GuidedInfo
 import org.cygnusx1.qlauncher.ui.settings.SettingsSlots
@@ -128,7 +130,15 @@ fun GuidedPage(
     Box(Modifier.fillMaxSize()) {
         // The same backdrop, scrim and left pane as every settings page.
         SettingsSlots.Background.current(Modifier.fillMaxSize())
-        Box(Modifier.width(GuidedDimens.LeftPaneWidth).fillMaxHeight()) {
+        Box(
+            Modifier
+                .width(GuidedDimens.LeftPaneWidth)
+                .fillMaxHeight()
+                .pointerTap(enabled = expansion != null) {
+                    val dismiss = expansion?.onDismiss ?: expansion?.options?.firstOrNull()?.second
+                    dismiss?.invoke()
+                },
+        ) {
             GuidedInfo(icon, breadcrumb, title, description)
         }
         Box(
@@ -181,11 +191,13 @@ class GuidedExpansion(
     val icon: String?,
     val options: List<Pair<String, () -> Unit>>,
     val returnFocus: FocusRequester?,
+    val onDismiss: (() -> Unit)? = null,
 )
 
 @Composable
 private fun ExpandedPane(e: GuidedExpansion) {
     val first = remember { FocusRequester() }
+    val collapse = e.onDismiss ?: e.options.firstOrNull()?.second
     Layout(
         content = {
             GuidedRow(
@@ -194,6 +206,7 @@ private fun ExpandedPane(e: GuidedExpansion) {
                 subtitle = e.subtitle,
                 icon = e.icon,
                 end = RowEnd.ExpandLess,
+                onClick = { collapse?.invoke() },
             )
             Column(verticalArrangement = Arrangement.spacedBy(OptionGap)) {
                 e.options.forEachIndexed { i, (label, onClick) ->
@@ -262,15 +275,19 @@ fun GuidedRow(
 ) {
     val height = if (subtitle == null) RowOneLine else RowTwoLine
     var focused by remember { mutableStateOf(false) }
+    var hovered by remember { mutableStateOf(false) }
+    val highlighted = focused || (enabled && hovered)
     Surface(
         onClick = { if (enabled) onClick() },
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = height)
-            .onFocusChanged { focused = it.isFocused },
+            .onFocusChanged { focused = it.isFocused }
+            .onPointerHover(enabled = enabled) { hovered = it }
+            .pointerTap(enabled = enabled) { onClick() },
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(height / 2)),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = Color.Transparent,
+            containerColor = if (highlighted) QPalette.GuidedFocusPill else Color.Transparent,
             contentColor = QPalette.TextPrimary,
             focusedContainerColor = QPalette.GuidedFocusPill,
             focusedContentColor = QPalette.TextPrimary,
@@ -303,7 +320,7 @@ fun GuidedRow(
                 Text(
                     title,
                     style = QTheme.type.rowTitle,
-                    color = if (focused) QPalette.TextPrimary else QPalette.TextTitleUnfocused,
+                    color = if (highlighted) QPalette.TextPrimary else QPalette.TextTitleUnfocused,
                     maxLines = titleMaxLines,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -332,15 +349,19 @@ fun GuidedRow(
 @Composable
 fun GuidedOptionRow(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
+    var hovered by remember { mutableStateOf(false) }
+    val highlighted = focused || hovered
     Surface(
         onClick = onClick,
         modifier = modifier
             .fillMaxWidth()
             .height(OptionHeight)
-            .onFocusChanged { focused = it.isFocused },
+            .onFocusChanged { focused = it.isFocused }
+            .onPointerHover { hovered = it }
+            .pointerTap(onTap = onClick),
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(OptionHeight / 2)),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = Color.Transparent,
+            containerColor = if (highlighted) QPalette.GuidedFocusPill else Color.Transparent,
             contentColor = QPalette.TextPrimary,
             focusedContainerColor = QPalette.GuidedFocusPill,
             focusedContentColor = QPalette.TextPrimary,
@@ -348,7 +369,7 @@ fun GuidedOptionRow(text: String, modifier: Modifier = Modifier, onClick: () -> 
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1f, pressedScale = 1f),
     ) {
         Box(Modifier.fillMaxSize().padding(start = 8.dp), contentAlignment = Alignment.CenterStart) {
-            Text(text, style = QTheme.type.rowTitle, color = if (focused) QPalette.TextPrimary else QPalette.TextTitleUnfocused, maxLines = 1)
+            Text(text, style = QTheme.type.rowTitle, color = if (highlighted) QPalette.TextPrimary else QPalette.TextTitleUnfocused, maxLines = 1)
         }
     }
 }
@@ -435,15 +456,18 @@ private fun GuidedRowFrame(
     content: @Composable androidx.compose.foundation.layout.RowScope.(focused: Boolean) -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    var hovered by remember { mutableStateOf(false) }
     Surface(
         onClick = onClick,
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = RowTwoLine)
-            .onFocusChanged { focused = it.isFocused },
+            .onFocusChanged { focused = it.isFocused }
+            .onPointerHover { hovered = it }
+            .pointerTap(onTap = onClick),
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(RowTwoLine / 2)),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (highlighted) QPalette.GuidedFocusPill else Color.Transparent,
+            containerColor = if (highlighted || hovered) QPalette.GuidedFocusPill else Color.Transparent,
             contentColor = QPalette.TextPrimary,
             focusedContainerColor = QPalette.GuidedFocusPill,
             focusedContentColor = QPalette.TextPrimary,
@@ -453,6 +477,6 @@ private fun GuidedRowFrame(
         Row(
             Modifier.fillMaxWidth().heightIn(min = RowTwoLine).padding(start = 8.dp, end = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
-        ) { content(focused) }
+        ) { content(focused || hovered) }
     }
 }

@@ -13,16 +13,18 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -33,8 +35,11 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -67,13 +72,63 @@ fun StepSlider(
     inactive: Color = QTheme.colors.accentContainer,
     height: Dp = 32.dp,
     track: Dp = 16.dp,
+    enabled: Boolean = true,
+    onStopChange: ((Int) -> Unit)? = null,
+    onInteractionChanged: ((Boolean) -> Unit)? = null,
 ) {
     BoxWithConstraints(modifier.fillMaxWidth().height(height)) {
         val density = LocalDensity.current
+        val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
         val widthPx = with(density) { maxWidth.toPx() }
         val insetPx = with(density) { (track / 2).toPx() }
         val thumbX = insetPx + (widthPx - 2 * insetPx) * position.coerceIn(0f, 1f)
-        Canvas(Modifier.matchParentSize()) {
+        val currentOnStopChange by rememberUpdatedState(onStopChange)
+        val currentOnInteractionChanged by rememberUpdatedState(onInteractionChanged)
+
+        fun stopForX(xPx: Float): Int {
+            val usable = (widthPx - 2 * insetPx).coerceAtLeast(1f)
+            val raw = ((xPx - insetPx) / usable).coerceIn(0f, 1f)
+            val frac = if (rtl) 1f - raw else raw
+            return if (stops <= 1) 0 else (frac * (stops - 1)).roundToInt().coerceIn(0, stops - 1)
+        }
+
+        Canvas(
+            Modifier
+                .matchParentSize()
+                .then(
+                    if (enabled && onStopChange != null) {
+                        Modifier.pointerInput(stops, widthPx, insetPx, rtl) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = true)
+                                down.consume()
+                                currentOnInteractionChanged?.invoke(true)
+                                var lastStop = stopForX(down.position.x)
+                                currentOnStopChange?.invoke(lastStop)
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Main)
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!change.pressed) {
+                                            change.consume()
+                                            break
+                                        }
+                                        change.consume()
+                                        val nextStop = stopForX(change.position.x)
+                                        if (nextStop != lastStop) {
+                                            lastStop = nextStop
+                                            currentOnStopChange?.invoke(nextStop)
+                                        }
+                                    }
+                                } finally {
+                                    currentOnInteractionChanged?.invoke(false)
+                                }
+                            }
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
+        ) {
             if (layoutDirection == LayoutDirection.Rtl) {
                 scale(-1f, 1f) { drawStepSlider(position, origin, stops, active, inactive, track.toPx()) }
             } else {

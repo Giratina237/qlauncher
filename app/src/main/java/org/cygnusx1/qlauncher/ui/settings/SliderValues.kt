@@ -51,12 +51,26 @@ object SliderValues {
         val m = model(row, repo.current)
         val next = m.stepped(delta)
         if (abs(next - m.value) < 1e-9) return false
+        write(row, repo, next)
+        return true
+    }
+
+    /** Stores the value at [stopIndex] (`0 until stops`); returns true when it changed. */
+    fun setStop(row: Row.Slider, repo: SettingsRepository, stopIndex: Int): Boolean {
+        val m = model(row, repo.current)
+        val clamped = stopIndex.coerceIn(0, (m.stops - 1).coerceAtLeast(0))
+        val next = (m.min + clamped * m.step).coerceIn(m.min, m.max)
+        if (abs(next - m.value) < 1e-9) return false
+        write(row, repo, next)
+        return true
+    }
+
+    private fun write(row: Row.Slider, repo: SettingsRepository, next: Double) {
         when {
             row.intKey != null -> repo.update(row.intKey, next.roundToInt())
             row.floatKey != null -> repo.update(row.floatKey, ((next * 10000).roundToInt() / 10000.0).toFloat())
             else -> repo.update(row.choiceKey!!, next.roundToInt())
         }
-        return true
     }
 
     fun format(row: Row.Slider, value: Double): String = when (row.format) {

@@ -172,7 +172,18 @@ class MainActivity : ComponentActivity(), HomeActions, FirstRunActions {
         // The home screen and its panels handle BACK themselves; the launcher never finishes on it.
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (panels.isNotEmpty()) panels.removeAt(panels.lastIndex)
+                when {
+                    panels.isNotEmpty() -> panels.removeAt(panels.lastIndex)
+                    parental != null -> parental = null
+                    focus.reorderCard != null -> focus.reorderCard = null
+                    focus.reorderCategory -> focus.reorderCategory = false
+                    focus.headersOpen || focus.region == Region.Headers -> {
+                        focus.headersOpen = false
+                        focus.region = Region.Rows
+                    }
+                    focus.region == Region.StatusBar -> focus.region = Region.Rows
+                    container.settings.current[Keys.Internal.onboardingCompleted] -> onHomeEvent(HomeEvent.Back)
+                }
             }
         })
         controller = HomeUi.controller(this)
@@ -266,7 +277,10 @@ class MainActivity : ComponentActivity(), HomeActions, FirstRunActions {
                             mediaPlaying = mediaPlaying,
                         )
                     }
-                    PanelHost(visible = panels.isNotEmpty()) {
+                    PanelHost(
+                        visible = panels.isNotEmpty(),
+                        onDismiss = { if (panels.isNotEmpty()) panels.removeAt(panels.lastIndex) },
+                    ) {
                         HomePanelHost(panels, controller, this@MainActivity)
                     }
                     parental?.let { req ->
@@ -626,6 +640,15 @@ class MainActivity : ComponentActivity(), HomeActions, FirstRunActions {
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (ev.actionMasked == MotionEvent.ACTION_DOWN && idle.onUserInput()) return true
         return super.dispatchTouchEvent(ev)
+    }
+
+    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_HOVER_ENTER,
+            MotionEvent.ACTION_HOVER_MOVE,
+            MotionEvent.ACTION_SCROLL -> idle.onUserInput()
+        }
+        return super.dispatchGenericMotionEvent(ev)
     }
 
     // Helpers

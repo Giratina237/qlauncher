@@ -24,12 +24,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.text.style.TextOverflow
@@ -37,6 +41,8 @@ import androidx.compose.ui.unit.dp
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import org.cygnusx1.qlauncher.ui.components.onPointerHover
+import org.cygnusx1.qlauncher.ui.components.pointerTap
 import org.cygnusx1.qlauncher.ui.theme.MaterialIcon
 import org.cygnusx1.qlauncher.ui.theme.QPalette
 import org.cygnusx1.qlauncher.ui.theme.QTheme
@@ -67,7 +73,8 @@ fun AppsConfirmPanel(
     Box(
         Modifier
             .fillMaxSize()
-            .background(QPalette.GuidanceScrim),
+            .background(QPalette.GuidanceScrim)
+            .pointerTap(onTap = onCancel),
     ) {
         Column(
             Modifier
@@ -76,7 +83,8 @@ fun AppsConfirmPanel(
                 .width(320.dp)
                 .fillMaxHeight()
                 .clip(RoundedCornerShape(20.dp))
-                .background(QPalette.PanelBackground),
+                .background(QPalette.PanelBackground)
+                .pointerTap { },
         ) {
             Box(
                 Modifier
@@ -121,17 +129,23 @@ fun AppsConfirmPanel(
 
 @Composable
 private fun ConfirmRow(label: String, icon: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    var focused by remember { mutableStateOf(false) }
+    var hovered by remember { mutableStateOf(false) }
+    val highlighted = focused || hovered
     Surface(
         onClick = onClick,
         modifier = modifier
             .fillMaxWidth()
-            .height(47.dp),
+            .height(47.dp)
+            .onFocusChanged { focused = it.isFocused }
+            .onPointerHover { hovered = it }
+            .pointerTap(onTap = onClick),
         shape = ClickableSurfaceDefaults.shape(RectangleShape),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = Color.Transparent,
+            containerColor = if (highlighted) QPalette.PanelFocusedRow else Color.Transparent,
             focusedContainerColor = QPalette.PanelFocusedRow,
             pressedContainerColor = QPalette.PanelFocusedRow,
-            contentColor = QPalette.TextTitleUnfocused,
+            contentColor = if (highlighted) QPalette.TextPrimary else QPalette.TextTitleUnfocused,
             focusedContentColor = QPalette.TextPrimary,
             pressedContentColor = QPalette.TextPrimary,
         ),

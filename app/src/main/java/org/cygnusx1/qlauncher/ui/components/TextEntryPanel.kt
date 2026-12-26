@@ -8,11 +8,17 @@
  */
 package org.cygnusx1.qlauncher.ui.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -22,7 +28,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -34,7 +42,9 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -42,6 +52,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Text
+import org.cygnusx1.qlauncher.R
 import org.cygnusx1.qlauncher.ui.theme.QTheme
 
 /**
@@ -58,6 +69,7 @@ fun TextEntryPanel(
     password: Boolean = false,
 ) {
     val fr = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
     var value by remember { mutableStateOf(TextFieldValue(initial, TextRange(initial.length))) }
     val accent = QTheme.colors.accent
     LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }
@@ -78,6 +90,10 @@ fun TextEntryPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRequester(fr)
+                    .pointerTap {
+                        runCatching { fr.requestFocus() }
+                        keyboard?.show()
+                    }
                     .testTag("text_entry")
                     .onPreviewKeyEvent { e ->
                         when {
@@ -99,6 +115,61 @@ fun TextEntryPanel(
                 Spacer(Modifier.height(12.dp))
                 Text(hint, color = Color.White.copy(alpha = 0.6f), style = QTheme.type.rowDescription)
             }
+            Spacer(Modifier.height(24.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+            ) {
+                TextEntryButton(
+                    text = stringResource(R.string.settings_cancel),
+                    accent = accent,
+                    primary = false,
+                    tag = "text_entry_cancel",
+                    onClick = {
+                        keyboard?.hide()
+                        onCancel()
+                    },
+                )
+                TextEntryButton(
+                    text = stringResource(R.string.settings_ok),
+                    accent = accent,
+                    primary = true,
+                    tag = "text_entry_ok",
+                    onClick = {
+                        keyboard?.hide()
+                        onDone(value.text)
+                    },
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun TextEntryButton(
+    text: String,
+    accent: Color,
+    primary: Boolean,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    var hovered by remember { mutableStateOf(false) }
+    val bg = when {
+        hovered -> Color.White.copy(alpha = 0.9f)
+        primary -> accent.copy(alpha = 0.85f)
+        else -> Color.White.copy(alpha = 0.1f)
+    }
+    val fg = if (hovered || primary) Color(0xFF1B1C1E) else Color.White
+    Box(
+        Modifier
+            .size(92.dp, 40.dp)
+            .clip(RoundedCornerShape(50))
+            .background(bg)
+            .onPointerHover { hovered = it }
+            .pointerTap(onTap = onClick)
+            .testTag(tag),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = fg, style = QTheme.type.panelRow)
     }
 }

@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -47,18 +48,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
-import androidx.tv.material3.Button
+import androidx.tv.material3.ClickableSurfaceDefaults
+import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import kotlinx.coroutines.launch
 import org.cygnusx1.qlauncher.R
 import org.cygnusx1.qlauncher.container
 import org.cygnusx1.qlauncher.ui.LocaleHelper
+import org.cygnusx1.qlauncher.ui.components.onPointerHover
+import org.cygnusx1.qlauncher.ui.components.pointerTap
 import org.cygnusx1.qlauncher.ui.theme.MaterialIcon
 import org.cygnusx1.qlauncher.ui.theme.QLauncherTheme
 import org.cygnusx1.qlauncher.ui.theme.QPalette
@@ -174,18 +179,55 @@ class RedditLoginActivity : ComponentActivity() {
             )
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (retry) {
-                    Button(onClick = ::restart, modifier = Modifier.focusRequester(focus)) {
-                        Text(stringResource(R.string.wallpaper_reddit_retry))
-                    }
-                    Button(onClick = ::cancel) { Text(stringResource(R.string.wallpaper_reddit_close)) }
+                    LoginActionButton(
+                        label = stringResource(R.string.wallpaper_reddit_retry),
+                        onClick = ::restart,
+                        modifier = Modifier.focusRequester(focus),
+                    )
+                    LoginActionButton(
+                        label = stringResource(R.string.wallpaper_reddit_close),
+                        onClick = ::cancel,
+                    )
                 } else {
-                    Button(onClick = ::cancel, modifier = Modifier.focusRequester(focus)) {
-                        Text(stringResource(R.string.wallpaper_reddit_close))
-                    }
+                    LoginActionButton(
+                        label = stringResource(R.string.wallpaper_reddit_close),
+                        onClick = ::cancel,
+                        modifier = Modifier.focusRequester(focus),
+                    )
                 }
             }
         }
         LaunchedEffect(text) { runCatching { focus.requestFocus() } }
+    }
+
+    @Composable
+    private fun LoginActionButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+        var focused by remember { mutableStateOf(false) }
+        var hovered by remember { mutableStateOf(false) }
+        val highlighted = focused || hovered
+        Surface(
+            onClick = onClick,
+            modifier = modifier
+                .onFocusChanged { focused = it.isFocused }
+                .onPointerHover { hovered = it }
+                .pointerTap(onTap = onClick),
+            shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(50)),
+            colors = ClickableSurfaceDefaults.colors(
+                containerColor = if (highlighted) Color.White.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.14f),
+                focusedContainerColor = Color.White.copy(alpha = 0.9f),
+                pressedContainerColor = Color.White,
+                contentColor = if (highlighted) Color(0xFF1B1C1E) else Color.White,
+                focusedContentColor = Color(0xFF1B1C1E),
+                pressedContentColor = Color(0xFF1B1C1E),
+            ),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f, pressedScale = 1f),
+        ) {
+            Text(
+                label,
+                style = QTheme.type.panelRow,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
+            )
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")

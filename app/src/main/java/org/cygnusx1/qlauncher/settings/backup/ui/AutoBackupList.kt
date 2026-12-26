@@ -85,6 +85,7 @@ fun AutoBackupList(onPick: (AutoBackupEntry) -> Unit, onDeleteAll: () -> Unit, o
                     },
                 ),
                 returnFocus = deleteRow,
+                onDismiss = { confirming = false },
             )
         } else {
             null

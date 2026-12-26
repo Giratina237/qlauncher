@@ -47,6 +47,19 @@ class HomeFocus {
     /** The card under a pressed OK key (ripple). */
     var pressed by mutableStateOf<String?>(null)
 
+    /** Pointer hover state, kept separate from D-pad focus so hovering never shifts layout. */
+    var hoveredRow by mutableStateOf<Int?>(null)
+    var hoveredCardKey by mutableStateOf<String?>(null)
+    var hoveredStatus by mutableStateOf<StatusButton?>(null)
+    var hoveredHeaderRow by mutableStateOf<Int?>(null)
+
+    fun clearHover() {
+        hoveredRow = null
+        hoveredCardKey = null
+        hoveredStatus = null
+        hoveredHeaderRow = null
+    }
+
     fun cardIndex(categoryId: Int): Int = cards[categoryId] ?: 0
 }
 

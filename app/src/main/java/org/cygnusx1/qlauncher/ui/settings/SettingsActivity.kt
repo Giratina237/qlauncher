@@ -238,7 +238,10 @@ class SettingsActivity : ComponentActivity(), SettingsActions {
     private fun OverlayLayer() {
         val container = container
         val o = overlay
-        PanelHost(visible = o is Overlay.Color || o is Overlay.Gallery || o is Overlay.MediaFiles || o is Overlay.IconMatches) {
+        PanelHost(
+            visible = o is Overlay.Color || o is Overlay.Gallery || o is Overlay.MediaFiles || o is Overlay.IconMatches,
+            onDismiss = { overlay = null },
+        ) {
             when (o) {
                 is Overlay.Color -> ColorPickerPanel(
                     initial = o.initial,

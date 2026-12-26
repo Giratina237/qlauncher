@@ -41,6 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -168,6 +169,8 @@ fun SidePanel(
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val scope = rememberCoroutineScope()
     val longJob = remember { arrayOfNulls<Job>(1) }
+    var keyNavSerial by remember { mutableIntStateOf(0) }
+    var hoveredIndex by remember { mutableStateOf<Int?>(null) }
 
     fun move(d: Int) {
         if (focusRows.isEmpty()) return
@@ -178,11 +181,13 @@ fun SidePanel(
             wrap -> focusRows[Math.floorMod(next, focusRows.size)]
             else -> focusRows[pos]
         }
+        keyNavSerial++
     }
 
     fun onKey(e: KeyEvent): Boolean {
         val row = rows.getOrNull(state.selected) as? PanelRow.Item
         val down = e.type == KeyEventType.KeyDown
+        if (down) hoveredIndex = null
         return when (e.key) {
             Key.DirectionUp -> { if (down) move(-1); true }
             Key.DirectionDown -> { if (down) move(1); true }
@@ -256,7 +261,8 @@ fun SidePanel(
                 }
             }
             val listState = rememberLazyListState(initialFirstVisibleItemIndex = (state.selected - 3).coerceAtLeast(0))
-            LaunchedEffect(state.selected) {
+            LaunchedEffect(keyNavSerial) {
+                if (keyNavSerial == 0) return@LaunchedEffect
                 val visible = listState.layoutInfo.visibleItemsInfo
                 val first = visible.firstOrNull()?.index ?: 0
                 val last = visible.lastOrNull()?.index ?: 0
@@ -264,11 +270,29 @@ fun SidePanel(
                     listState.animateScrollToItem((state.selected - 3).coerceAtLeast(0))
                 }
             }
-            LazyColumn(state = listState, userScrollEnabled = false, contentPadding = PaddingValues(bottom = 16.dp)) {
+            LazyColumn(state = listState, userScrollEnabled = true, contentPadding = PaddingValues(bottom = 16.dp)) {
                 itemsIndexed(rows, key = { _, r -> r.key }) { i, r ->
                     when (r) {
                         is PanelRow.Section -> PanelSectionHeader(r.title)
-                        is PanelRow.Item -> PanelItemRow(r, i == state.selected, tag + "_row_" + r.key)
+                        is PanelRow.Item -> PanelItemRow(
+                            r = r,
+                            focused = i == state.selected,
+                            hovered = i == hoveredIndex,
+                            tag = tag + "_row_" + r.key,
+                            onHover = { h ->
+                                if (h) hoveredIndex = i else if (hoveredIndex == i) hoveredIndex = null
+                            },
+                            onTap = {
+                                state.selected = i
+                                r.onClick()
+                            },
+                            onLongPress = r.onLongClick?.let { long ->
+                                {
+                                    state.selected = i
+                                    long()
+                                }
+                            },
+                        )
                     }
                 }
             }
@@ -284,16 +308,22 @@ fun PanelCard(modifier: Modifier = Modifier, content: @Composable BoxScope.() ->
             .offset(PanelDimens.Start, PanelDimens.Top)
             .size(PanelDimens.Width, PanelDimens.Height)
             .clip(RoundedCornerShape(PanelDimens.Corner))
-            .background(QPalette.PanelBackground),
+            .background(QPalette.PanelBackground)
+            .pointerTap { },
         content = content,
     )
 }
 
 /** Dims the screen behind a panel and slides the panel in from the right (315 ms). */
 @Composable
-fun PanelHost(visible: Boolean, content: @Composable () -> Unit) {
+fun PanelHost(visible: Boolean, onDismiss: (() -> Unit)? = null, content: @Composable () -> Unit) {
     AnimatedVisibility(visible, enter = fadeIn(tween(215)), exit = fadeOut(tween(215))) {
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)))
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.45f))
+                .then(if (onDismiss != null) Modifier.pointerTap(onTap = onDismiss) else Modifier),
+        )
     }
     AnimatedVisibility(
         visible,
@@ -317,7 +347,15 @@ fun PanelSectionHeader(title: String) {
 }
 
 @Composable
-private fun PanelItemRow(r: PanelRow.Item, focused: Boolean, tag: String) {
+private fun PanelItemRow(
+    r: PanelRow.Item,
+    focused: Boolean,
+    hovered: Boolean,
+    tag: String,
+    onHover: (Boolean) -> Unit,
+    onTap: () -> Unit,
+    onLongPress: (() -> Unit)?,
+) {
     val alpha = if (r.enabled) 1f else 0.4f
     val wide = (r.leading != null && r.leadingWide) || r.radio != null
     val minH: Dp = when {
@@ -329,7 +367,9 @@ private fun PanelItemRow(r: PanelRow.Item, focused: Boolean, tag: String) {
         Modifier
             .fillMaxWidth()
             .heightIn(min = minH)
-            .background(if (focused) QPalette.PanelFocusedRow else Color.Transparent)
+            .background(if (focused || hovered) QPalette.PanelFocusedRow else Color.Transparent)
+            .onPointerHover(enabled = r.enabled, onHover = onHover)
+            .pointerTapAndLongPress(enabled = r.enabled, onTap = onTap, onLongPress = onLongPress)
             .testTag(tag),
     ) {
         when {

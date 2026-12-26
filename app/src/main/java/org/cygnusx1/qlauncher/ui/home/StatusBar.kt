@@ -15,6 +15,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -45,6 +47,8 @@ import androidx.tv.material3.Text
 import org.cygnusx1.qlauncher.settings.ColorKey
 import org.cygnusx1.qlauncher.settings.Keys
 import org.cygnusx1.qlauncher.settings.Settings
+import org.cygnusx1.qlauncher.ui.components.onPointerHover
+import org.cygnusx1.qlauncher.ui.components.pointerTapAndLongPress
 import org.cygnusx1.qlauncher.ui.theme.MaterialIcon
 import org.cygnusx1.qlauncher.ui.theme.QTheme
 
@@ -72,6 +76,11 @@ fun BoxScope.StatusBar(
     alpha: Float,
     clockAlpha: Float,
     screenW: Float,
+    interactive: Boolean = false,
+    hoveredButton: StatusButton? = null,
+    onHoverButton: (StatusButton?) -> Unit = {},
+    onHoverBar: (Boolean) -> Unit = {},
+    onButtonClick: (StatusButton, Boolean) -> Unit = { _, _ -> },
 ) {
     val shown by animateFloatAsState(if (visible) 1f else 0f, tween(250), label = "statusShown")
     val scale = settings[Keys.StatusBar.iconSize]
@@ -86,6 +95,17 @@ fun BoxScope.StatusBar(
     val rightEdge = screenW - 112f
     val density = LocalDensity.current
     var clockMaxWidth by remember { mutableIntStateOf(0) }
+
+    // Slim top-edge hover zone so an auto-hidden status bar can always be revealed with AirRemote.
+    if (interactive && settings[Keys.StatusBar.autohide]) {
+        Box(
+            Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(if (visible) 84.dp else 48.dp)
+                .onPointerHover { onHoverBar(it) },
+        )
+    }
 
     Layout(
         modifier = Modifier
@@ -102,7 +122,7 @@ fun BoxScope.StatusBar(
                     .background(container ?: Color.Transparent, RoundedCornerShape(percent = 50)),
             ) {
                 info.buttons.forEach { b ->
-                    val isFocused = focused && b == focusedButton
+                    val isFocused = (focused && b == focusedButton) || (interactive && hoveredButton == b)
                     // The focused button is a light disc with a dark icon, drawn over the
                     // container pill, so it shows whatever colour that is; both fade in 200 ms.
                     val focusFill by animateColorAsState(if (isFocused) FOCUSED_BUTTON_FILL else Color.Transparent, tween(200), label = "statusFocusFill")
@@ -111,6 +131,14 @@ fun BoxScope.StatusBar(
                         Modifier
                             .size(buttonSize)
                             .background(focusFill, CircleShape)
+                            .onPointerHover(enabled = interactive && visible) { h ->
+                                if (h) onHoverButton(b) else if (hoveredButton == b) onHoverButton(null)
+                            }
+                            .pointerTapAndLongPress(
+                                enabled = interactive && visible,
+                                onTap = { onButtonClick(b, false) },
+                                onLongPress = { onButtonClick(b, true) },
+                            )
                             .testTag("status_" + b.name.lowercase()),
                         contentAlignment = Alignment.Center,
                     ) {

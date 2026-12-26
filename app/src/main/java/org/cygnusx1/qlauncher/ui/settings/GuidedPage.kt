@@ -17,10 +17,14 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row as ComposeRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,12 +32,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -46,10 +53,13 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
@@ -64,10 +74,15 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
@@ -77,23 +92,31 @@ import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Text
 import java.text.DateFormatSymbols
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.cygnusx1.qlauncher.settings.ColorKey
 import org.cygnusx1.qlauncher.settings.SettingsRepository
 import org.cygnusx1.qlauncher.ui.components.StepSlider
 import org.cygnusx1.qlauncher.ui.components.dpadStep
+import org.cygnusx1.qlauncher.ui.components.onPointerHover
+import org.cygnusx1.qlauncher.ui.components.pointerTap
 import org.cygnusx1.qlauncher.ui.settings.model.LeftPane
 import org.cygnusx1.qlauncher.ui.settings.model.Page
 import org.cygnusx1.qlauncher.ui.settings.model.Row
 import org.cygnusx1.qlauncher.ui.settings.model.RowContext
+import org.cygnusx1.qlauncher.ui.theme.MaterialIcon
 import org.cygnusx1.qlauncher.ui.theme.QPalette
 import org.cygnusx1.qlauncher.ui.theme.QTheme
 import java.util.Calendar
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Focus and editing state of one page; kept on the back stack so returning restores focus. */
 @Stable
 class GuidedPageState(initialFocus: String? = null) {
     var focusedId by mutableStateOf(initialFocus)
+    var hoveredId by mutableStateOf<String?>(null)
+    var keyNavSerial by mutableIntStateOf(0)
+    var optionKeyNavSerial by mutableIntStateOf(0)
     var expandedId by mutableStateOf<String?>(null)
     var optionIndex by mutableIntStateOf(0)
     var editingId by mutableStateOf<String?>(null)
@@ -151,10 +174,10 @@ fun GuidedPage(
     fun move(delta: Int) {
         val next = (focusIndex + delta).coerceIn(0, (focusables.size - 1).coerceAtLeast(0))
         focusables.getOrNull(next)?.let { state.focusedId = it.id }
+        state.keyNavSerial++
     }
 
-    fun activate() {
-        val row = focused ?: return
+    fun activateRow(row: Row) {
         if (!row.enabled(ctx)) return
         when (row) {
             is Row.Nav -> onNavigate(row.target)
@@ -187,6 +210,33 @@ fun GuidedPage(
         }
     }
 
+    fun activate() {
+        val row = focused ?: return
+        activateRow(row)
+    }
+
+    fun selectExpandedOption(row: Row, idx: Int) {
+        when (row) {
+            is Row.Dropdown -> {
+                val opt = row.options(ctx).getOrNull(idx)
+                if (opt != null && opt.enabled) {
+                    state.optionIndex = idx
+                    state.expandedId = null
+                    row.onSelect(idx)
+                }
+            }
+            is Row.Expander -> {
+                val child = row.children.getOrNull(idx)
+                if (child != null && child.enabled(ctx)) {
+                    state.optionIndex = idx
+                    state.expandedId = null
+                    child.onClick()
+                }
+            }
+            else -> Unit
+        }
+    }
+
     fun handleExpanded(e: KeyEvent, row: Row): Boolean {
         val options = when (row) {
             is Row.Dropdown -> row.options(ctx).size
@@ -194,27 +244,17 @@ fun GuidedPage(
             else -> 0
         }
         when (e.key) {
-            Key.DirectionUp -> if (e.type == KeyEventType.KeyDown) state.optionIndex = (state.optionIndex - 1).coerceAtLeast(0)
-            Key.DirectionDown -> if (e.type == KeyEventType.KeyDown) state.optionIndex = (state.optionIndex + 1).coerceAtMost(options - 1)
+            Key.DirectionUp -> if (e.type == KeyEventType.KeyDown) {
+                state.optionIndex = (state.optionIndex - 1).coerceAtLeast(0)
+                state.optionKeyNavSerial++
+            }
+            Key.DirectionDown -> if (e.type == KeyEventType.KeyDown) {
+                state.optionIndex = (state.optionIndex + 1).coerceAtMost((options - 1).coerceAtLeast(0))
+                state.optionKeyNavSerial++
+            }
             Key.DirectionLeft, Key.DirectionRight -> Unit
             Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> if (e.type == KeyEventType.KeyUp) {
-                when (row) {
-                    is Row.Dropdown -> {
-                        val opt = row.options(ctx).getOrNull(state.optionIndex)
-                        if (opt != null && opt.enabled) {
-                            state.expandedId = null
-                            row.onSelect(state.optionIndex)
-                        }
-                    }
-                    is Row.Expander -> {
-                        val child = row.children.getOrNull(state.optionIndex)
-                        if (child != null && child.enabled(ctx)) {
-                            state.expandedId = null
-                            child.onClick()
-                        }
-                    }
-                    else -> Unit
-                }
+                selectExpandedOption(row, state.optionIndex)
             }
             Key.Back, Key.Escape -> if (e.type == KeyEventType.KeyUp) state.expandedId = null
             else -> return false
@@ -244,6 +284,7 @@ fun GuidedPage(
     }
 
     fun handle(e: KeyEvent): Boolean {
+        if (e.type == KeyEventType.KeyDown) state.hoveredId = null
         val expanded = state.expandedId?.let { id -> focusables.firstOrNull { it.id == id } }
         if (expanded != null) return handleExpanded(e, expanded)
         val editingTime = state.editingId?.let { id -> focusables.firstOrNull { it.id == id } } as? Row.Time
@@ -269,7 +310,12 @@ fun GuidedPage(
 
     Box(modifier.fillMaxSize()) {
         SettingsSlots.Background.current(Modifier.fillMaxSize())
-        GuidedLeftPane(page)
+        GuidedLeftPane(
+            page = page,
+            modifier = Modifier.pointerTap(enabled = active && state.expandedId != null) {
+                state.expandedId = null
+            },
+        )
         Box(
             Modifier
                 .fillMaxHeight()
@@ -294,9 +340,26 @@ fun GuidedPage(
                 label = "expand",
             ) { exp ->
                 if (exp == null) {
-                    RowList(rows, focused?.id, ctx, repo, state, active)
+                    RowList(
+                        rows = rows,
+                        focusedId = focused?.id,
+                        ctx = ctx,
+                        repo = repo,
+                        state = state,
+                        active = active,
+                        onActivate = { row ->
+                            state.focusedId = row.id
+                            activateRow(row)
+                        },
+                    )
                 } else {
-                    ExpandedList(exp, ctx, state)
+                    ExpandedList(
+                        row = exp,
+                        ctx = ctx,
+                        state = state,
+                        onCollapse = { state.expandedId = null },
+                        onSelectOption = { idx -> selectExpandedOption(exp, idx) },
+                    )
                 }
             }
         }
@@ -312,19 +375,114 @@ private fun RowList(
     repo: SettingsRepository,
     state: GuidedPageState,
     active: Boolean,
+    onActivate: (Row) -> Unit,
 ) {
     val anim = remember { Animatable(Float.NaN) }
     var target by remember { mutableFloatStateOf(Float.NaN) }
+    var manualOffset by remember { mutableStateOf<Float?>(null) }
+    var followKeyline by remember { mutableStateOf(true) }
+    var minOffset by remember { mutableFloatStateOf(0f) }
+    var maxOffset by remember { mutableFloatStateOf(0f) }
+    val scope = rememberCoroutineScope()
+
+    // Re-enable keyline following only on explicit D-pad key navigation.
+    LaunchedEffect(state.keyNavSerial) {
+        if (state.keyNavSerial > 0) {
+            manualOffset = null
+            followKeyline = true
+        }
+    }
     LaunchedEffect(Unit) {
-        snapshotFlow { target }.collect { t ->
-            if (t.isNaN()) return@collect
+        snapshotFlow { target to followKeyline }.collect { (t, follow) ->
+            if (t.isNaN() || !follow) return@collect
             if (anim.value.isNaN()) anim.snapTo(t) else anim.animateTo(t, tween(200))
         }
     }
+
+    val curMinOffset by rememberUpdatedState(minOffset)
+    val curMaxOffset by rememberUpdatedState(maxOffset)
+    val curTarget by rememberUpdatedState(target)
+
     Layout(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(active) {
+                if (!active) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val slop = viewConfiguration.touchSlop
+                    val startPos = down.position
+                    var lastY = startPos.y
+                    var dragging = false
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed || change.isConsumed) break
+                        if (!dragging) {
+                            val dx = change.position.x - startPos.x
+                            val dy = change.position.y - startPos.y
+                            if (abs(dy) > slop && abs(dy) > abs(dx)) {
+                                dragging = true
+                                state.hoveredId = null
+                            }
+                        }
+                        if (dragging) {
+                            change.consume()
+                            val stepDy = change.position.y - lastY
+                            val cur = manualOffset ?: if (anim.value.isNaN()) curTarget else anim.value
+                            if (!cur.isNaN()) {
+                                val next = (cur + stepDy).coerceIn(curMinOffset, curMaxOffset)
+                                followKeyline = false
+                                manualOffset = next
+                                scope.launch { anim.snapTo(next) }
+                            }
+                        }
+                        lastY = change.position.y
+                    }
+                }
+            }
+            .pointerInput(active) {
+                if (!active) return@pointerInput
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        if (event.type != PointerEventType.Scroll) continue
+                        val dy = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                        if (dy != 0f) {
+                            val cur = manualOffset ?: if (anim.value.isNaN()) curTarget else anim.value
+                            if (!cur.isNaN()) {
+                                val next = (cur - dy * 120f).coerceIn(curMinOffset, curMaxOffset)
+                                followKeyline = false
+                                manualOffset = next
+                                scope.launch { anim.snapTo(next) }
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+                }
+            },
         content = {
             rows.forEach { row ->
-                RenderRow(row, active && row.id == focusedId, ctx, repo, state)
+                RenderRow(
+                    row = row,
+                    focused = active && row.id == focusedId,
+                    hovered = active && row.id == state.hoveredId,
+                    ctx = ctx,
+                    repo = repo,
+                    state = state,
+                    active = active,
+                    onHover = { h ->
+                        if (h) state.hoveredId = row.id else if (state.hoveredId == row.id) state.hoveredId = null
+                    },
+                    onActivate = {
+                        followKeyline = false
+                        if (manualOffset == null) {
+                            val cur = if (anim.value.isNaN()) target else anim.value
+                            if (!cur.isNaN()) manualOffset = cur
+                        }
+                        onActivate(row)
+                    },
+                )
             }
         },
     ) { measurables, constraints ->
@@ -340,8 +498,18 @@ private fun RowList(
         val keyline = GuidedDimens.KeylineCenter.toPx()
         val t = if (fi >= 0) keyline - (tops[fi] + placeables[fi].height / 2f) else keyline
         target = t
+        if (placeables.isNotEmpty()) {
+            val firstOff = keyline - placeables.first().height / 2f
+            val lastOff = keyline - (tops.last() + placeables.last().height / 2f)
+            minOffset = minOf(firstOff, lastOff)
+            maxOffset = maxOf(firstOff, lastOff)
+        } else {
+            minOffset = keyline
+            maxOffset = keyline
+        }
         layout(constraints.maxWidth, constraints.maxHeight) {
-            val off = if (anim.value.isNaN()) t else anim.value
+            val baseOff = manualOffset ?: if (anim.value.isNaN()) t else anim.value
+            val off = baseOff.coerceIn(minOffset, maxOffset)
             placeables.forEachIndexed { i, p -> p.place(0, (tops[i] + off).roundToInt()) }
         }
     }
@@ -352,16 +520,33 @@ private fun toggleValue(row: Row.Toggle, ctx: RowContext): Boolean =
     row.effectiveValue?.invoke(ctx) ?: row.key?.let { ctx.settings[it] } ?: false
 
 @Composable
-private fun RenderRow(row: Row, focused: Boolean, ctx: RowContext, repo: SettingsRepository, state: GuidedPageState) {
+private fun RenderRow(
+    row: Row,
+    focused: Boolean,
+    hovered: Boolean,
+    ctx: RowContext,
+    repo: SettingsRepository,
+    state: GuidedPageState,
+    active: Boolean,
+    onHover: (Boolean) -> Unit,
+    onActivate: () -> Unit,
+) {
     val enabled = row.enabled(ctx)
+    val highlighted = focused || hovered
     val title = row.title.resolve()
     val tag = "row_" + row.id
+    val interactiveRow = active && enabled
+    val tapModifier = Modifier
+        .onPointerHover(enabled = interactiveRow, onHover = onHover)
+        .pointerTap(enabled = interactiveRow && state.editingId != row.id, onTap = onActivate)
+
     when (row) {
-        is Row.Nav -> StandardRow(title, row.badges, row.description?.invoke(ctx)?.resolve(), row.icon, focused, enabled, Trailing.Chevron, tag)
+        is Row.Nav -> StandardRow(title, row.badges, row.description?.invoke(ctx)?.resolve(), row.icon, highlighted, enabled, Trailing.Chevron, tag, modifier = tapModifier)
         is Row.Toggle -> {
             val checked = toggleValue(row, ctx)
             StandardRow(
-                title, row.badges, row.description?.invoke(ctx)?.resolve(), row.icon, focused, enabled, Trailing.None, tag,
+                title, row.badges, row.description?.invoke(ctx)?.resolve(), row.icon, highlighted, enabled, Trailing.None, tag,
+                modifier = tapModifier,
                 minHeight = GuidedDimens.ToggleMinHeight,
                 endInset = GuidedDimens.TitleEndSwitch,
             ) {
@@ -375,7 +560,7 @@ private fun RenderRow(row: Row, focused: Boolean, ctx: RowContext, repo: Setting
                 )
             }
         }
-        is Row.Slider -> SliderRowView(row, title, focused, enabled, ctx, state, tag)
+        is Row.Slider -> SliderRowView(row, title, highlighted, enabled, ctx, repo, state, tag, onHover = onHover, active = active)
         is Row.Dropdown -> {
             // A description lambda replaces the selected option's label, even when it gives none.
             val desc = if (row.description != null) {
@@ -383,37 +568,70 @@ private fun RenderRow(row: Row, focused: Boolean, ctx: RowContext, repo: Setting
             } else {
                 row.options(ctx).getOrNull(row.selected(ctx))?.let { o -> (o.prefix ?: "") + o.label.resolve() }
             }
-            StandardRow(title, row.badges, desc, row.icon, focused, enabled, Trailing.DropDown, tag)
+            StandardRow(title, row.badges, desc, row.icon, highlighted, enabled, Trailing.DropDown, tag, modifier = tapModifier)
         }
-        is Row.Expander -> StandardRow(title, row.badges, row.description?.invoke(ctx)?.resolve(), row.icon, focused, enabled, Trailing.DropDown, tag)
+        is Row.Expander -> StandardRow(title, row.badges, row.description?.invoke(ctx)?.resolve(), row.icon, highlighted, enabled, Trailing.DropDown, tag, modifier = tapModifier)
         is Row.Color -> {
             val stored = ctx.settings[row.key]
             val swatch = if (stored == ColorKey.UNSET) null else QTheme.colors.palette.resolve(stored, Color.Transparent)
-            StandardRow(title, row.badges, row.description?.invoke(ctx)?.resolve(), row.icon, focused, enabled, Trailing.None, tag, swatch = swatch)
+            StandardRow(title, row.badges, row.description?.invoke(ctx)?.resolve(), row.icon, highlighted, enabled, Trailing.None, tag, modifier = tapModifier, swatch = swatch)
         }
-        is Row.TextEntry -> TextRowView(row, title, focused, enabled, ctx, repo, state, tag)
+        is Row.TextEntry -> TextRowView(row, title, highlighted, enabled, ctx, repo, state, tag, modifier = tapModifier)
         is Row.Time -> {
             val editing = state.editingId == row.id
             StandardRow(
                 title, row.badges, if (editing) null else TimeEditing.format(LocalContext.current, ctx.settings[row.key], row.timeOfDay),
-                row.icon, focused, enabled, Trailing.None, tag,
+                row.icon, highlighted, enabled, Trailing.None, tag,
+                modifier = tapModifier,
                 descriptionContent = if (editing) {
-                    { TimeWheels(state.timeWheels, state.timeWheel, row.timeOfDay) }
+                    {
+                        TimeWheels(
+                            values = state.timeWheels,
+                            focusedWheel = state.timeWheel,
+                            timeOfDay = row.timeOfDay,
+                            onFocusWheel = { w -> state.timeWheel = w },
+                            onSpin = { w, d ->
+                                state.timeWheel = w
+                                state.timeWheels = TimeEditing.spin(state.timeWheels, w, d)
+                            },
+                            onConfirm = {
+                                repo.update(row.key, TimeEditing.join(state.timeWheels, row.timeOfDay))
+                                state.editingId = null
+                            },
+                            onCancel = { state.editingId = null },
+                        )
+                    }
                 } else {
                     null
                 },
             )
         }
-        is Row.Action -> StandardRow(title, row.badges, row.description?.invoke(ctx)?.resolve(), row.icon, focused, enabled, if (row.chevron) Trailing.Chevron else Trailing.None, tag)
-        is Row.Info -> StandardRow(title, row.badges, row.value(ctx)?.resolve(), row.icon, focused, enabled, Trailing.None, tag, descriptionLines = row.valueLines)
+        is Row.Action -> StandardRow(title, row.badges, row.description?.invoke(ctx)?.resolve(), row.icon, highlighted, enabled, if (row.chevron) Trailing.Chevron else Trailing.None, tag, modifier = tapModifier)
+        is Row.Info -> StandardRow(title, row.badges, row.value(ctx)?.resolve(), row.icon, highlighted, enabled, Trailing.None, tag, descriptionLines = row.valueLines)
         is Row.Footer -> Box(Modifier.fillMaxWidth().padding(horizontal = GuidedDimens.IconStart, vertical = 8.dp).testTag(tag)) { row.content() }
     }
 }
 
 @Composable
-private fun SliderRowView(row: Row.Slider, title: String, focused: Boolean, enabled: Boolean, ctx: RowContext, state: GuidedPageState, tag: String) {
+private fun SliderRowView(
+    row: Row.Slider,
+    title: String,
+    focused: Boolean,
+    enabled: Boolean,
+    ctx: RowContext,
+    repo: SettingsRepository,
+    state: GuidedPageState,
+    tag: String,
+    onHover: (Boolean) -> Unit,
+    active: Boolean,
+) {
     val m = SliderValues.model(row, ctx.settings)
-    GuidedRowFrame(focused, GuidedDimens.RowMinHeight, tag = tag) {
+    GuidedRowFrame(
+        focused = focused,
+        minHeight = GuidedDimens.RowMinHeight,
+        modifier = Modifier.onPointerHover(enabled = active && enabled, onHover = onHover),
+        tag = tag,
+    ) {
         RowIcon(row.icon, enabled)
         Column(Modifier.padding(start = GuidedDimens.TitleStart, top = GuidedDimens.RowPadTop, end = 16.dp)) {
             RowTexts(title, row.badges, null, focused, enabled)
@@ -427,10 +645,24 @@ private fun SliderRowView(row: Row.Slider, title: String, focused: Boolean, enab
                     position = m.position,
                     origin = m.originFraction,
                     stops = m.stops,
-                    bubble = if (state.bubbleId == row.id && focused) SliderValues.format(row, m.value) else null,
+                    bubble = if (state.bubbleId == row.id && (focused || state.focusedId == row.id)) SliderValues.format(row, m.value) else null,
                     modifier = Modifier.testTag(tag + "_slider"),
                     active = if (enabled) QTheme.colors.accent else Color.White.copy(alpha = 0.25f),
                     inactive = if (enabled) QTheme.colors.accentContainer else Color.White.copy(alpha = 0.1f),
+                    enabled = active && enabled,
+                    onStopChange = { stop ->
+                        state.focusedId = row.id
+                        SliderValues.setStop(row, repo, stop)
+                        state.bubbleId = row.id
+                        state.bubbleStamp = System.nanoTime()
+                    },
+                    onInteractionChanged = { interacting ->
+                        if (interacting) {
+                            state.focusedId = row.id
+                            state.bubbleId = row.id
+                            state.bubbleStamp = System.nanoTime()
+                        }
+                    },
                 )
             }
             Spacer(Modifier.height(GuidedDimens.SliderPadBottom))
@@ -448,18 +680,22 @@ private fun TextRowView(
     repo: SettingsRepository,
     state: GuidedPageState,
     tag: String,
+    modifier: Modifier = Modifier,
 ) {
     val editing = state.editingId == row.id
     val value = row.value?.invoke(ctx) ?: row.key?.let { ctx.settings[it] }.orEmpty()
     val shown = value.ifEmpty { row.emptyText?.resolve().orEmpty() }
     StandardRow(
         title, row.badges, if (editing) null else shown, row.icon, focused, enabled, Trailing.None, tag,
+        modifier = modifier,
         descriptionContent = if (editing) {
             {
                 val fr = remember { FocusRequester() }
+                val keyboard = LocalSoftwareKeyboardController.current
                 var tfv by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
                 val accent = QTheme.colors.accent
                 fun commit() {
+                    keyboard?.hide()
                     state.editingId = null
                     val v = tfv.text.trim()
                     when {
@@ -467,37 +703,56 @@ private fun TextRowView(
                         row.key != null -> repo.update(row.key, v)
                     }
                 }
-                BasicTextField(
-                    value = tfv,
-                    onValueChange = { tfv = it },
-                    singleLine = true,
-                    textStyle = QTheme.type.rowDescription.copy(color = Color.White),
-                    cursorBrush = SolidColor(accent),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { commit() }),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(fr)
-                        .testTag(tag + "_field")
-                        .onPreviewKeyEvent { e ->
-                            when {
-                                (e.key == Key.Back || e.key == Key.Escape) && e.type == KeyEventType.KeyUp -> {
-                                    state.editingId = null
-                                    true
-                                }
-                                (e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter) && e.type == KeyEventType.KeyUp -> {
-                                    commit()
-                                    true
-                                }
-                                else -> false
+                fun cancel() {
+                    keyboard?.hide()
+                    state.editingId = null
+                }
+                ComposeRow(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    BasicTextField(
+                        value = tfv,
+                        onValueChange = { tfv = it },
+                        singleLine = true,
+                        textStyle = QTheme.type.rowDescription.copy(color = Color.White),
+                        cursorBrush = SolidColor(accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { commit() }),
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(fr)
+                            .pointerTap {
+                                runCatching { fr.requestFocus() }
+                                keyboard?.show()
                             }
-                        }
-                        .padding(vertical = 6.dp)
-                        .drawBehind {
-                            drawLine(accent, Offset(0f, size.height), Offset(size.width, size.height), 2.dp.toPx())
-                        },
-                )
-                LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }
+                            .testTag(tag + "_field")
+                            .onPreviewKeyEvent { e ->
+                                when {
+                                    (e.key == Key.Back || e.key == Key.Escape) && e.type == KeyEventType.KeyUp -> {
+                                        cancel()
+                                        true
+                                    }
+                                    (e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter) && e.type == KeyEventType.KeyUp -> {
+                                        commit()
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            }
+                            .padding(vertical = 6.dp)
+                            .drawBehind {
+                                drawLine(accent, Offset(0f, size.height), Offset(size.width, size.height), 2.dp.toPx())
+                            },
+                    )
+                    InlineActionIcon("close", accent = accent, primary = false, onTap = ::cancel)
+                    InlineActionIcon("check", accent = accent, primary = true, onTap = ::commit)
+                }
+                LaunchedEffect(Unit) {
+                    runCatching { fr.requestFocus() }
+                    keyboard?.show()
+                }
             }
         } else {
             null
@@ -505,9 +760,37 @@ private fun TextRowView(
     )
 }
 
+@Composable
+private fun InlineActionIcon(icon: String, accent: Color, primary: Boolean, onTap: () -> Unit) {
+    var hovered by remember { mutableStateOf(false) }
+    val bg = when {
+        hovered && primary -> accent
+        primary -> accent.copy(alpha = 0.85f)
+        hovered -> Color.White.copy(alpha = 0.25f)
+        else -> Color.White.copy(alpha = 0.12f)
+    }
+    Box(
+        Modifier
+            .size(28.dp)
+            .clip(CircleShape)
+            .background(bg)
+            .onPointerHover { hovered = it }
+            .pointerTap(onTap = onTap),
+        contentAlignment = Alignment.Center,
+    ) {
+        MaterialIcon(icon, size = 18.dp, tint = if (primary) Color.Black else Color.White)
+    }
+}
+
 /** Options of an expanded dropdown or expander, under its header row. */
 @Composable
-private fun ExpandedList(row: Row, ctx: RowContext, state: GuidedPageState) {
+private fun ExpandedList(
+    row: Row,
+    ctx: RowContext,
+    state: GuidedPageState,
+    onCollapse: () -> Unit,
+    onSelectOption: (Int) -> Unit,
+) {
     val labels: List<Pair<String, Boolean>> = when (row) {
         is Row.Dropdown -> row.options(ctx).map { (it.prefix.orEmpty() + it.label.resolve()) to it.enabled }
         is Row.Expander -> row.children.map { it.title.resolve() to it.enabled(ctx) }
@@ -523,7 +806,8 @@ private fun ExpandedList(row: Row, ctx: RowContext, state: GuidedPageState) {
         else -> null
     }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = (state.optionIndex - 2).coerceAtLeast(0))
-    LaunchedEffect(state.optionIndex) {
+    LaunchedEffect(state.optionKeyNavSerial) {
+        if (state.optionKeyNavSerial == 0) return@LaunchedEffect
         val info = listState.layoutInfo
         val visible = info.visibleItemsInfo
         val first = visible.firstOrNull()?.index ?: 0
@@ -532,11 +816,17 @@ private fun ExpandedList(row: Row, ctx: RowContext, state: GuidedPageState) {
             listState.animateScrollToItem((state.optionIndex - 2).coerceAtLeast(0))
         }
     }
+    var headerHovered by remember { mutableStateOf(false) }
     // The header stays where the row was, centred on the keyline; the options start below it.
     Layout(
         content = {
-            StandardRow(row.title.resolve(), row.badges, header, row.icon, false, true, Trailing.DropUp, "row_" + row.id + "_header")
-            ExpandedOptions(labels, listState, state)
+            StandardRow(
+                row.title.resolve(), row.badges, header, row.icon, headerHovered, true, Trailing.DropUp, "row_" + row.id + "_header",
+                modifier = Modifier
+                    .onPointerHover { headerHovered = it }
+                    .pointerTap(onTap = onCollapse),
+            )
+            ExpandedOptions(labels, listState, state, onSelectOption)
         },
         modifier = Modifier.fillMaxSize(),
     ) { m, c ->
@@ -552,19 +842,36 @@ private fun ExpandedList(row: Row, ctx: RowContext, state: GuidedPageState) {
 }
 
 @Composable
-private fun ExpandedOptions(labels: List<Pair<String, Boolean>>, listState: LazyListState, state: GuidedPageState) {
+private fun ExpandedOptions(
+    labels: List<Pair<String, Boolean>>,
+    listState: LazyListState,
+    state: GuidedPageState,
+    onSelectOption: (Int) -> Unit,
+) {
+    var hoveredOption by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(state.optionKeyNavSerial) { hoveredOption = null }
     LazyColumn(
         state = listState,
-        userScrollEnabled = false,
+        userScrollEnabled = true,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 24.dp),
-        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(GuidedDimens.OptionGap),
+        verticalArrangement = Arrangement.spacedBy(GuidedDimens.OptionGap),
     ) {
         itemsIndexed(labels) { i, (label, enabled) ->
-            GuidedRowFrame(i == state.optionIndex, GuidedDimens.OptionHeight, tag = "option_" + i) {
+            val highlighted = i == state.optionIndex || (enabled && i == hoveredOption)
+            GuidedRowFrame(
+                focused = highlighted,
+                minHeight = GuidedDimens.OptionHeight,
+                modifier = Modifier
+                    .onPointerHover(enabled = enabled) { h ->
+                        if (h) hoveredOption = i else if (hoveredOption == i) hoveredOption = null
+                    }
+                    .pointerTap(enabled = enabled) { onSelectOption(i) },
+                tag = "option_" + i,
+            ) {
                 Text(
                     label,
-                    color = RowColors.title(i == state.optionIndex, enabled),
+                    color = RowColors.title(highlighted, enabled),
                     style = QTheme.type.rowTitle,
                     maxLines = 1,
                     modifier = Modifier
@@ -578,32 +885,96 @@ private fun ExpandedOptions(labels: List<Pair<String, Boolean>>, listState: Lazy
 
 /** Hour/minute (and AM/PM) wheels: three values visible per wheel, the middle one current. */
 @Composable
-private fun TimeWheels(values: IntArray, focusedWheel: Int, timeOfDay: Boolean) {
+private fun TimeWheels(
+    values: IntArray,
+    focusedWheel: Int,
+    @Suppress("UNUSED_PARAMETER") timeOfDay: Boolean,
+    onFocusWheel: (Int) -> Unit,
+    onSpin: (Int, Int) -> Unit,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+) {
     val ranges = TimeEditing.ranges(values.size)
     val locale = LocalConfiguration.current.locales[0]
     val amPm = remember(locale) { DateFormatSymbols.getInstance(locale).amPmStrings }
-    androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically) {
+    val stepPx = with(LocalDensity.current) { 24.dp.toPx() }
+    val currentOnSpin by rememberUpdatedState(onSpin)
+    val accent = QTheme.colors.accent
+    ComposeRow(verticalAlignment = Alignment.CenterVertically) {
         values.forEachIndexed { i, v ->
             if (i == 1) Text(":", color = Color.White, style = QTheme.type.rowTitle, modifier = Modifier.padding(horizontal = 6.dp))
             if (i == 2) Spacer(Modifier.width(12.dp))
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(44.dp)) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .width(44.dp)
+                    .pointerInput(i, stepPx) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val slop = viewConfiguration.touchSlop
+                            val startY = down.position.y
+                            var lastY = startY
+                            var dragging = false
+                            var accum = 0f
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Main)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed || change.isConsumed) break
+                                if (!dragging) {
+                                    if (abs(change.position.y - startY) > slop) {
+                                        dragging = true
+                                        accum = change.position.y - startY
+                                        change.consume()
+                                    }
+                                } else {
+                                    accum += change.position.y - lastY
+                                    change.consume()
+                                }
+                                if (dragging && abs(accum) >= stepPx) {
+                                    val dir = if (accum > 0f) -1 else 1
+                                    currentOnSpin(i, dir)
+                                    accum += dir * stepPx
+                                }
+                                lastY = change.position.y
+                            }
+                        }
+                    },
+            ) {
                 val r = ranges[i]
                 listOf(-1, 0, 1).forEach { d ->
+                    var cellHovered by remember { mutableStateOf(false) }
                     val x = Math.floorMod(v - r.first + d, r.last - r.first + 1) + r.first
                     val label = if (i == 2) amPm[if (x == 0) 0 else 1] else "%02d".format(if (i == 0 && values.size == 3 && x == 0) 12 else x)
-                    Text(
-                        label,
-                        color = when {
-                            d != 0 -> Color.White.copy(alpha = 0.3f)
-                            i == focusedWheel -> QTheme.colors.accent
-                            else -> Color.White
-                        },
-                        style = QTheme.type.rowTitle,
-                        modifier = Modifier.padding(vertical = 2.dp),
-                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (cellHovered) Color.White.copy(alpha = 0.16f) else Color.Transparent)
+                            .onPointerHover { cellHovered = it }
+                            .pointerTap {
+                                if (d == 0) onFocusWheel(i) else onSpin(i, d)
+                            }
+                            .padding(vertical = 2.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            label,
+                            color = when {
+                                d != 0 && cellHovered -> Color.White.copy(alpha = 0.85f)
+                                d != 0 -> Color.White.copy(alpha = 0.3f)
+                                i == focusedWheel -> accent
+                                else -> Color.White
+                            },
+                            style = QTheme.type.rowTitle,
+                        )
+                    }
                 }
             }
         }
+        Spacer(Modifier.width(12.dp))
+        InlineActionIcon("close", accent = accent, primary = false, onTap = onCancel)
+        Spacer(Modifier.width(6.dp))
+        InlineActionIcon("check", accent = accent, primary = true, onTap = onConfirm)
     }
 }
 
@@ -647,8 +1018,8 @@ object TimeEditing {
 
 /** The left pane: accent tile, breadcrumb, title, description, and the page's extra. */
 @Composable
-private fun GuidedLeftPane(page: Page) {
-    Box(Modifier.width(GuidedDimens.LeftPaneWidth).fillMaxHeight()) {
+private fun GuidedLeftPane(page: Page, modifier: Modifier = Modifier) {
+    Box(modifier.width(GuidedDimens.LeftPaneWidth).fillMaxHeight()) {
         when (val lp = page.leftPane) {
             LeftPane.LivePreview -> SettingsSlots.LivePreview.current(Modifier.fillMaxSize())
             LeftPane.Wallpaper -> SettingsSlots.WallpaperPreview.current(Modifier.fillMaxSize())

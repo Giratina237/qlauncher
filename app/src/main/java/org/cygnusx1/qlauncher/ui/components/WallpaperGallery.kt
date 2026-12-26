@@ -48,6 +48,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
@@ -91,14 +92,27 @@ fun WallpaperGallery(
     var editing by remember { mutableStateOf(false) }
     /** A thumbnail's index in `shown`, [FOCUS_FILTER] or [FOCUS_ACTION]. */
     var focus by remember { mutableIntStateOf(if (items.isEmpty()) FOCUS_FILTER else 0) }
+    var keyNavSerial by remember { mutableIntStateOf(0) }
+    var hoveredTarget by remember { mutableStateOf<Int?>(null) }
     val shown = items.withIndex().filter { filter.isBlank() || it.value.title.contains(filter, ignoreCase = true) }
     if (focus >= shown.size) focus = shown.size - 1
     val fr = remember { FocusRequester() }
     val fieldFr = remember { FocusRequester() }
-    LaunchedEffect(editing) { runCatching { if (editing) fieldFr.requestFocus() else fr.requestFocus() } }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(editing) {
+        if (editing) {
+            runCatching { fieldFr.requestFocus() }
+            keyboard?.show()
+        } else {
+            keyboard?.hide()
+            runCatching { fr.requestFocus() }
+        }
+    }
     val rows = shown.chunked(2)
     val listState = rememberLazyListState()
-    LaunchedEffect(focus) { if (focus >= 0) listState.animateScrollToItem((focus / 2).coerceAtLeast(0)) }
+    LaunchedEffect(keyNavSerial) {
+        if (keyNavSerial > 0 && focus >= 0) listState.animateScrollToItem((focus / 2).coerceAtLeast(0))
+    }
 
     PanelCard(
         Modifier
@@ -106,6 +120,7 @@ fun WallpaperGallery(
             .onKeyEvent { e ->
                 if (editing) return@onKeyEvent false
                 val down = e.type == KeyEventType.KeyDown
+                if (down) hoveredTarget = null
                 when (e.key) {
                     Key.DirectionUp -> if (down) {
                         focus = when {
@@ -114,6 +129,7 @@ fun WallpaperGallery(
                             focus < 2 -> FOCUS_FILTER
                             else -> focus - 2
                         }
+                        keyNavSerial++
                     }
                     Key.DirectionDown -> if (down) {
                         focus = when (focus) {
@@ -121,9 +137,16 @@ fun WallpaperGallery(
                             FOCUS_FILTER -> if (shown.isEmpty()) FOCUS_FILTER else 0
                             else -> (focus + 2).coerceAtMost(shown.size - 1)
                         }
+                        keyNavSerial++
                     }
-                    Key.DirectionLeft -> if (down && focus > 0 && focus % 2 == 1) focus -= 1
-                    Key.DirectionRight -> if (down && focus >= 0 && focus % 2 == 0 && focus + 1 < shown.size) focus += 1
+                    Key.DirectionLeft -> if (down && focus > 0 && focus % 2 == 1) {
+                        focus -= 1
+                        keyNavSerial++
+                    }
+                    Key.DirectionRight -> if (down && focus >= 0 && focus % 2 == 0 && focus + 1 < shown.size) {
+                        focus += 1
+                        keyNavSerial++
+                    }
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> if (e.type == KeyEventType.KeyUp) {
                         when (focus) {
                             FOCUS_ACTION -> action?.onClick?.invoke()
@@ -149,7 +172,14 @@ fun WallpaperGallery(
                         .fillMaxWidth()
                         .height(36.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(Color.White.copy(alpha = if (focus == FOCUS_ACTION) 0.25f else 0.1f))
+                        .background(Color.White.copy(alpha = if (focus == FOCUS_ACTION || hoveredTarget == FOCUS_ACTION) 0.25f else 0.1f))
+                        .onPointerHover { h ->
+                            if (h) hoveredTarget = FOCUS_ACTION else if (hoveredTarget == FOCUS_ACTION) hoveredTarget = null
+                        }
+                        .pointerTap {
+                            focus = FOCUS_ACTION
+                            action.onClick()
+                        }
                         .padding(horizontal = 16.dp)
                         .testTag("gallery_action"),
                     contentAlignment = Alignment.Center,
@@ -162,7 +192,15 @@ fun WallpaperGallery(
                     .fillMaxWidth()
                     .height(36.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(Color.White.copy(alpha = if (focus == FOCUS_FILTER) 0.25f else 0.1f))
+                    .background(Color.White.copy(alpha = if (focus == FOCUS_FILTER || hoveredTarget == FOCUS_FILTER) 0.25f else 0.1f))
+                    .onPointerHover { h ->
+                        if (h) hoveredTarget = FOCUS_FILTER else if (hoveredTarget == FOCUS_FILTER) hoveredTarget = null
+                    }
+                    .pointerTap {
+                        focus = FOCUS_FILTER
+                        editing = true
+                        keyboard?.show()
+                    }
                     .padding(horizontal = 16.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
@@ -191,7 +229,7 @@ fun WallpaperGallery(
             }
             LazyColumn(
                 state = listState,
-                userScrollEnabled = false,
+                userScrollEnabled = true,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.padding(top = 12.dp),
             ) {
@@ -199,13 +237,20 @@ fun WallpaperGallery(
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         pair.forEachIndexed { c, item ->
                             val i = r * 2 + c
-                            val focused = i == focus
+                            val highlighted = i == focus || i == hoveredTarget
                             Box(
                                 Modifier
                                     .size(128.dp, 72.dp)
-                                    .then(if (focused) Modifier.border(2.dp, Color.White, RoundedCornerShape(8.dp)) else Modifier)
+                                    .then(if (highlighted) Modifier.border(2.dp, Color.White, RoundedCornerShape(8.dp)) else Modifier)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(Color(0xFF333333))
+                                    .onPointerHover { h ->
+                                        if (h) hoveredTarget = i else if (hoveredTarget == i) hoveredTarget = null
+                                    }
+                                    .pointerTap {
+                                        focus = i
+                                        onPick(item.index)
+                                    }
                                     .testTag("gallery_$i"),
                             ) {
                                 AsyncImage(item.value.model, item.value.title, contentScale = contentScale, modifier = Modifier.size(128.dp, 72.dp))

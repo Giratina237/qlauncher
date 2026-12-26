@@ -12,7 +12,11 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -21,22 +25,30 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
@@ -45,10 +57,16 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
@@ -58,8 +76,14 @@ import kotlinx.coroutines.launch
 import org.cygnusx1.qlauncher.settings.Keys
 import org.cygnusx1.qlauncher.settings.Settings
 import org.cygnusx1.qlauncher.ui.components.LONG_PRESS_MS
+import org.cygnusx1.qlauncher.ui.components.onPointerHover
+import org.cygnusx1.qlauncher.ui.components.pointerTap
+import org.cygnusx1.qlauncher.ui.components.pointerTapAndLongPress
 import org.cygnusx1.qlauncher.ui.theme.MaterialIcon
+import org.cygnusx1.qlauncher.ui.theme.QPalette
 import org.cygnusx1.qlauncher.ui.theme.QTheme
+import kotlin.math.abs
+import kotlin.math.hypot
 
 /** Reference pixels (1920x1080 at 2 px/dp) to dp. */
 internal fun rp(v: Float): Dp = (v / 2f).dp
@@ -123,20 +147,39 @@ fun HomeScreen(
     val rowClipLeft = if (railOpen) RAIL_OPEN_CLIP_X else 0f
     if (rows.isNotEmpty() && focus.row > rows.lastIndex) focus.row = rows.lastIndex
 
-    // Vertical: block starts, animated as one shift.
+    // Vertical: block starts, animated as one shift, with manual pointer drag override.
     val prevStarts = remember { arrayOfNulls<FloatArray>(1) }
     val starts = HomeGeometry.blockStarts(p, laid.blocks, focus.row, prevStarts[0])
     prevStarts[0] = starts
+    val row0Shift = remember(p, laid) { HomeGeometry.blockStarts(p, laid.blocks, 0, null).firstOrNull() ?: 0f }
+    val lastRowShift = remember(p, laid) {
+        if (laid.blocks.isEmpty()) 0f else HomeGeometry.blockStarts(p, laid.blocks, laid.blocks.lastIndex, null).firstOrNull() ?: 0f
+    }
+    val minShift = minOf(row0Shift, lastRowShift)
+    val maxShift = maxOf(row0Shift, lastRowShift)
+    var manualVerticalShift by remember { mutableStateOf<Float?>(null) }
+    var lastPointerRow by remember { mutableIntStateOf(-1) }
+    if (manualVerticalShift != null && focus.row != lastPointerRow) manualVerticalShift = null
     val shift = remember { Animatable(Float.NaN) }
     val targetShift = starts.firstOrNull() ?: 0f
-    LaunchedEffect(targetShift) {
-        if (shift.value.isNaN() || !interactive) shift.snapTo(targetShift) else shift.animateTo(targetShift, tween(250))
+    val effectiveShiftTarget = manualVerticalShift?.coerceIn(minShift, maxShift) ?: targetShift
+    val isManualVertical = manualVerticalShift != null
+    LaunchedEffect(effectiveShiftTarget, isManualVertical) {
+        if (shift.value.isNaN() || !interactive || isManualVertical) {
+            shift.snapTo(effectiveShiftTarget)
+        } else {
+            shift.animateTo(effectiveShiftTarget, tween(250))
+        }
     }
-    val shiftNow = if (shift.value.isNaN()) targetShift else shift.value
+    val shiftNow = if (shift.value.isNaN()) effectiveShiftTarget else shift.value
     val rel = FloatArray(starts.size) { starts[it] - targetShift }
 
-    // Horizontal scroll per row.
+    // Horizontal scroll per row (with manual pointer drag overrides that prevent snap-back).
     val scrolls = remember { HashMap<Int, Float>() }
+    val manualRowScrolls = remember { mutableStateMapOf<Int, Float>() }
+    var statusHovered by remember { mutableStateOf(false) }
+    val density = LocalDensity.current.density
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
     val fr = remember { FocusRequester() }
     LaunchedEffect(interactive) { if (interactive) runCatching { fr.requestFocus() } }
@@ -171,15 +214,17 @@ fun HomeScreen(
     }
 
     val statusVisible = status.buttons.isNotEmpty() || status.showClock
-    val statusShown = !settings[Keys.StatusBar.autohide] || focus.row == 0 || focus.region == Region.StatusBar
+    val statusShown = !settings[Keys.StatusBar.autohide] || focus.row == 0 || focus.region == Region.StatusBar || (interactive && (statusHovered || focus.hoveredStatus != null))
 
-    fun setCard(row: HomeRow, i: Int) {
+    fun setCard(row: HomeRow, i: Int, clearManualScroll: Boolean = true) {
+        if (clearManualScroll) manualRowScrolls.remove(row.id)
         focus.cards[row.id] = i.coerceIn(0, (row.items.size - 1).coerceAtLeast(0))
     }
 
     fun moveRow(d: Int) {
         val next = focus.row + d
         if (next !in rows.indices) return
+        manualVerticalShift = null
         focus.row = next
         if (!settings[Keys.Categories.rememberFocus]) setCard(rows[next], 0)
     }
@@ -346,6 +391,36 @@ fun HomeScreen(
 
     fun onKey(e: KeyEvent): Boolean {
         if (!interactive) return false
+        if (e.key == Key.Menu) {
+            if (e.type == KeyEventType.KeyUp) {
+                if (focus.region == Region.Rows && focus.reorderCard == null) {
+                    val hRow = focus.hoveredRow?.let { rows.getOrNull(it) }
+                    val hCard = focus.hoveredCardKey?.let { k -> hRow?.items?.firstOrNull { it.key == k } }
+                    val targetRow = if (hRow != null && hCard != null) hRow else currentRow
+                    val targetCard = if (hRow != null && hCard != null) hCard else currentCard
+                    focus.clearHover()
+                    statusHovered = false
+                    if (targetRow != null && targetCard != null) {
+                        val rIdx = rows.indexOfFirst { it.id == targetRow.id }
+                        if (rIdx >= 0) focus.row = rIdx
+                        val cIdx = targetRow.items.indexOfFirst { it.key == targetCard.key }
+                        if (cIdx >= 0) focus.cards[targetRow.id] = cIdx
+                        onEvent(HomeEvent.Menu(targetRow, targetCard))
+                    } else {
+                        onEvent(HomeEvent.OpenRootPanel)
+                    }
+                } else if (focus.region != Region.Rows) {
+                    focus.clearHover()
+                    statusHovered = false
+                    onEvent(HomeEvent.OpenRootPanel)
+                }
+            }
+            return true
+        }
+        if (e.type == KeyEventType.KeyDown) {
+            focus.clearHover()
+            statusHovered = false
+        }
         if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0) {
             val c = when (e.key) {
                 Key.DirectionUp -> 'U'
@@ -373,10 +448,6 @@ fun HomeScreen(
                 }
                 return true
             }
-            Key.Menu -> {
-                if (e.type == KeyEventType.KeyUp && focus.region != Region.Rows) onEvent(HomeEvent.OpenRootPanel)
-                return true
-            }
             Key.MediaPlayPause -> {
                 if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0) {
                     playJob[0]?.cancel()
@@ -401,24 +472,217 @@ fun HomeScreen(
     val hideAbove = p.hideRowsAbove
     val headerRegion = focus.region == Region.Headers
 
+    // Keep latest layout state accessible inside long-lived pointerInput coroutines.
+    val curLaid by rememberUpdatedState(laid)
+    val curRel by rememberUpdatedState(rel)
+    val curShiftNow by rememberUpdatedState(shiftNow)
+    val curMinShift by rememberUpdatedState(minShift)
+    val curMaxShift by rememberUpdatedState(maxShift)
+    val curParams by rememberUpdatedState(p)
+    val curRtl by rememberUpdatedState(rtl)
+    val curDensity by rememberUpdatedState(density)
+    val curReorderCard by rememberUpdatedState(focus.reorderCard)
+
+    fun hitTestRow(yRef: Float): Int {
+        val l = curLaid
+        val r = curRel
+        val s = curShiftNow
+        l.blocks.forEachIndexed { idx, b ->
+            val top = r[idx] + s
+            if (yRef in top..(top + b.height)) return idx
+        }
+        var best = -1
+        var bestDist = Float.MAX_VALUE
+        l.blocks.forEachIndexed { idx, b ->
+            val center = r[idx] + s + b.gridTop + b.gridHeight / 2f
+            val d = abs(yRef - center)
+            if (d < bestDist) {
+                bestDist = d
+                best = idx
+            }
+        }
+        return best
+    }
+
+    fun maxRowScroll(rowIdx: Int): Float {
+        val l = curLaid
+        val row = l.rows.getOrNull(rowIdx) ?: return 0f
+        if (row.isGrid || l.widths[rowIdx].isEmpty()) return 0f
+        val xs = HomeGeometry.cardXs(curParams, l.widths[rowIdx])
+        val lastRight = xs.last() + l.widths[rowIdx].last()
+        val visibleRight = curParams.rowRight - HomeGeometry.FIRST_CARD_INSET
+        return (lastRight - visibleRight).coerceAtLeast(0f)
+    }
+
+    fun syncRowForShift(newShift: Float) {
+        val l = curLaid
+        val r = curRel
+        var best = focus.row
+        var bestDist = Float.MAX_VALUE
+        l.blocks.forEachIndexed { idx, b ->
+            val targetGrid = HomeGeometry.focusedGridTop(curParams, b)
+            val actualGrid = r[idx] + newShift + b.gridTop
+            val d = abs(actualGrid - targetGrid)
+            if (d < bestDist) {
+                bestDist = d
+                best = idx
+            }
+        }
+        if (best in l.rows.indices) {
+            lastPointerRow = best
+            focus.row = best
+        }
+    }
+
     Box(
         modifier
             .fillMaxSize()
             .then(if (interactive) Modifier.focusRequester(fr).onKeyEvent { onKey(it) }.focusable() else Modifier)
             .testTag("home"),
     ) {
-        Box(Modifier.fillMaxSize().graphicsLayer { alpha = uiAlpha }) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = uiAlpha }
+                // Pointer drag-scroll (vertical & horizontal axis-locked) and tap-outside to finish card reorder.
+                .pointerInput(interactive, railOpen) {
+                    if (!interactive || railOpen) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val slop = viewConfiguration.touchSlop
+                        val startPos = down.position
+                        var lastPos = startPos
+                        if (curReorderCard != null) {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Main)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (change.isConsumed) break
+                                if (!change.pressed) {
+                                    if ((change.position - startPos).getDistance() <= slop) {
+                                        focus.reorderCard = null
+                                    }
+                                    break
+                                }
+                                if ((change.position - startPos).getDistance() > slop) break
+                            }
+                            return@awaitEachGesture
+                        }
+                        var axis = 0 // 0 = undecided, 1 = horizontal, 2 = vertical
+                        var dragRowIdx = -1
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed || change.isConsumed) break
+                            if (axis == 0) {
+                                val dx = change.position.x - startPos.x
+                                val dy = change.position.y - startPos.y
+                                if (hypot(dx, dy) > slop) {
+                                    focus.pressed = null
+                                    focus.clearHover()
+                                    if (abs(dx) > abs(dy)) {
+                                        val rIdx = hitTestRow(startPos.y * 2f / curDensity)
+                                        if (rIdx in curLaid.rows.indices && !curLaid.rows[rIdx].isGrid && maxRowScroll(rIdx) > 0f) {
+                                            axis = 1
+                                            dragRowIdx = rIdx
+                                        } else {
+                                            axis = 2
+                                        }
+                                    } else {
+                                        axis = 2
+                                    }
+                                }
+                            }
+                            if (axis == 1) {
+                                change.consume()
+                                val r = curLaid.rows.getOrNull(dragRowIdx)
+                                if (r != null) {
+                                    val maxS = maxRowScroll(dragRowIdx)
+                                    val stepDx = change.position.x - lastPos.x
+                                    val dxRef = stepDx * 2f / curDensity * (if (curRtl) -1f else 1f)
+                                    val cur = manualRowScrolls[r.id] ?: scrolls[r.id] ?: 0f
+                                    val next = (cur - dxRef).coerceIn(0f, maxS)
+                                    manualRowScrolls[r.id] = next
+                                    scrolls[r.id] = next
+                                }
+                            } else if (axis == 2) {
+                                change.consume()
+                                val stepDy = change.position.y - lastPos.y
+                                val dyRef = stepDy * 2f / curDensity
+                                val cur = manualVerticalShift ?: curShiftNow
+                                val next = (cur + dyRef).coerceIn(curMinShift, curMaxShift)
+                                manualVerticalShift = next
+                                syncRowForShift(next)
+                            }
+                            lastPos = change.position
+                        }
+                    }
+                }
+                // Wheel / scroll-event support.
+                .pointerInput(interactive, railOpen) {
+                    if (!interactive || railOpen) return@pointerInput
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            if (event.type != PointerEventType.Scroll || curReorderCard != null) continue
+                            val change = event.changes.firstOrNull() ?: continue
+                            val sd = change.scrollDelta
+                            if (abs(sd.x) > abs(sd.y) && sd.x != 0f) {
+                                val rIdx = hitTestRow(change.position.y * 2f / curDensity)
+                                val r = curLaid.rows.getOrNull(rIdx)
+                                val maxS = if (r != null) maxRowScroll(rIdx) else 0f
+                                if (r != null && maxS > 0f) {
+                                    val cur = manualRowScrolls[r.id] ?: scrolls[r.id] ?: 0f
+                                    val next = (cur + sd.x * 180f * (if (curRtl) -1f else 1f)).coerceIn(0f, maxS)
+                                    manualRowScrolls[r.id] = next
+                                    scrolls[r.id] = next
+                                    event.changes.forEach { it.consume() }
+                                }
+                            } else if (sd.y != 0f) {
+                                val cur = manualVerticalShift ?: curShiftNow
+                                val next = (cur - sd.y * 180f).coerceIn(curMinShift, curMaxShift)
+                                manualVerticalShift = next
+                                syncRowForShift(next)
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+                },
+        ) {
             laid.rows.forEachIndexed { i, row ->
                 val top = rel[i] + shiftNow
                 val onScreen = !(top + laid.blocks[i].height < -screenH / 2 || top > screenH * 1.5f)
                 if (onScreen) {
                     key(row.id) {
                         HomeRowLayer(
-                            row, laid, i, top, p, rowClipLeft, focus, hideAbove, unselected, scrolls, interactive, headerRegion,
-                            style, images, mediaPlaying,
+                            row, laid, i, top, p, rowClipLeft, focus, hideAbove, unselected, scrolls,
+                            manualScroll = manualRowScrolls[row.id],
+                            interactive = interactive,
+                            railOpen = railOpen,
+                            headerRegion = headerRegion,
+                            style = style,
+                            images = images,
+                            mediaPlaying = mediaPlaying,
+                            onEvent = onEvent,
                         )
                     }
                 }
+            }
+        }
+        if (interactive && focus.reorderCard != null && currentRow != null) {
+            val reorderKey = focus.reorderCard!!
+            val reorderIdx = currentRow.items.indexOfFirst { it.key == reorderKey }
+            if (reorderIdx >= 0) {
+                CardReorderPill(
+                    canMoveLeft = reorderIdx > 0,
+                    canMoveRight = reorderIdx < currentRow.items.lastIndex,
+                    onMoveLeft = { onEvent(HomeEvent.MoveCard(currentRow.id, reorderKey, -1)) },
+                    onMoveRight = { onEvent(HomeEvent.MoveCard(currentRow.id, reorderKey, 1)) },
+                    onDone = { focus.reorderCard = null },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 32.dp)
+                        .graphicsLayer { alpha = uiAlpha },
+                )
             }
         }
         if (statusVisible) {
@@ -428,6 +692,14 @@ fun HomeScreen(
                 alpha = uiAlpha,
                 clockAlpha = clockAlpha,
                 screenW = screenW,
+                interactive = interactive,
+                hoveredButton = focus.hoveredStatus,
+                onHoverButton = { focus.hoveredStatus = it },
+                onHoverBar = { statusHovered = it },
+                onButtonClick = { b, long ->
+                    focus.status = b
+                    onEvent(HomeEvent.Status(b, long))
+                },
             )
         }
         if (headersEnabled) {
@@ -435,8 +707,100 @@ fun HomeScreen(
                 rows, focus, settings, open = railOpen, interactive = interactive,
                 focusedGridCenter = rel.getOrNull(focus.row)?.let { it + shiftNow + (laid.blocks.getOrNull(focus.row)?.let { b -> b.gridTop + b.gridHeight / 2 } ?: 0f) } ?: 0f,
                 alpha = uiAlpha,
+                onOpenRail = {
+                    focus.headersOpen = true
+                    focus.region = Region.Headers
+                    focus.headerAction = 0
+                },
+                onCloseRail = {
+                    focus.headersOpen = false
+                    focus.region = Region.Rows
+                    focus.hoveredHeaderRow = null
+                },
+                onSelectRow = { rowIdx ->
+                    manualVerticalShift = null
+                    focus.row = rowIdx
+                    if (!settings[Keys.Categories.rememberFocus]) rows.getOrNull(rowIdx)?.let { setCard(it, 0) }
+                    focus.headersOpen = false
+                    focus.region = Region.Rows
+                    focus.hoveredHeaderRow = null
+                },
+                onEditCategory = { catId -> onEvent(HomeEvent.EditCategory(catId)) },
+                onCategoryContent = { catId -> onEvent(HomeEvent.CategoryContent(catId)) },
+                onStartReorder = { catId ->
+                    val rIdx = rows.indexOfFirst { it.id == catId }
+                    if (rIdx >= 0) {
+                        manualVerticalShift = null
+                        focus.row = rIdx
+                    }
+                    focus.region = Region.Headers
+                    focus.reorderCategory = true
+                    focus.reorderCategoryId = catId
+                },
+                onMoveCategory = { catId, delta -> onEvent(HomeEvent.MoveCategory(catId, delta)) },
+                onFinishReorder = { focus.reorderCategory = false },
             )
         }
+    }
+}
+
+@Composable
+private fun CardReorderPill(
+    canMoveLeft: Boolean,
+    canMoveRight: Boolean,
+    onMoveLeft: () -> Unit,
+    onMoveRight: () -> Unit,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val accent = QTheme.colors.accent
+    Row(
+        modifier
+            .clip(RoundedCornerShape(50))
+            .background(QPalette.PanelBackground)
+            .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(50))
+            .pointerTap { }
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .testTag("card_reorder_pill"),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ReorderPillButton("chevron_left", enabled = canMoveLeft, accent = accent, highlight = false, onTap = onMoveLeft)
+        ReorderPillButton("chevron_right", enabled = canMoveRight, accent = accent, highlight = false, onTap = onMoveRight)
+        ReorderPillButton("check", enabled = true, accent = accent, highlight = true, onTap = onDone)
+    }
+}
+
+@Composable
+private fun ReorderPillButton(
+    icon: String,
+    enabled: Boolean,
+    accent: Color,
+    highlight: Boolean,
+    onTap: () -> Unit,
+) {
+    var hovered by remember { mutableStateOf(false) }
+    val bg = when {
+        highlight && hovered -> accent
+        highlight -> accent.copy(alpha = 0.85f)
+        enabled && hovered -> Color.White.copy(alpha = 0.22f)
+        else -> Color.White.copy(alpha = 0.08f)
+    }
+    val tint = when {
+        highlight -> Color.Black
+        enabled -> Color.White
+        else -> Color.White.copy(alpha = 0.3f)
+    }
+    Box(
+        Modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(bg)
+            .onPointerHover(enabled = enabled) { hovered = it }
+            .pointerTap(enabled = enabled, onTap = onTap),
+        contentAlignment = Alignment.Center,
+    ) {
+        MaterialIcon(icon, size = 24.dp, tint = tint)
     }
 }
 
@@ -452,34 +816,43 @@ private fun HomeRowLayer(
     hideAbove: Boolean,
     unselected: Float,
     scrolls: HashMap<Int, Float>,
+    manualScroll: Float?,
     interactive: Boolean,
+    railOpen: Boolean,
     headerRegion: Boolean,
     style: CardStyle,
     images: CardImages?,
     mediaPlaying: Boolean,
+    onEvent: (HomeEvent) -> Unit,
 ) {
     val isFocusedRow = i == focus.row
+    val isHoveredRow = interactive && focus.hoveredRow == i
     val rowAlphaTarget = when {
         hideAbove && i < focus.row -> 0f
-        isFocusedRow -> 1f
+        isFocusedRow || isHoveredRow -> 1f
         else -> unselected
     }
     val rowAlpha by animateFloatAsState(rowAlphaTarget, tween(if (interactive) 250 else 0), label = "rowAlpha")
     val xs = HomeGeometry.cardXs(p, laid.widths[i])
     val cols = laid.columns[i]
     val idx = focus.cardIndex(row.id).coerceIn(0, (row.items.size - 1).coerceAtLeast(0))
-    val target = if (row.isGrid) 0f else HomeGeometry.rowScroll(p, xs, laid.widths[i], idx, row.category.hasMovingSelection, scrolls[row.id] ?: 0f)
+    val target = when {
+        row.isGrid -> 0f
+        manualScroll != null -> manualScroll
+        else -> HomeGeometry.rowScroll(p, xs, laid.widths[i], idx, row.category.hasMovingSelection, scrolls[row.id] ?: 0f)
+    }
     scrolls[row.id] = target
     val anim = remember { Animatable(target) }
-    LaunchedEffect(target) {
-        if (interactive) anim.animateTo(target, tween(250)) else anim.snapTo(target)
+    LaunchedEffect(target, manualScroll != null) {
+        if (!interactive || manualScroll != null) anim.snapTo(target) else anim.animateTo(target, tween(250))
     }
     Box(Modifier.fillMaxSize().graphicsLayer { alpha = rowAlpha }) {
         RowView(
             row, laid, i, top, xs, cols, anim.value, idx, rowClipX,
             focusedRow = isFocusedRow && (focus.region == Region.Rows || headerRegion),
             cardFocused = isFocusedRow && focus.region == Region.Rows,
-            style = style, focus = focus, interactive = interactive, images = images, mediaPlaying = mediaPlaying,
+            style = style, focus = focus, interactive = interactive, railOpen = railOpen,
+            images = images, mediaPlaying = mediaPlaying, onEvent = onEvent,
         )
     }
 }
@@ -500,27 +873,42 @@ private fun BoxScope.RowView(
     style: CardStyle,
     focus: HomeFocus,
     interactive: Boolean,
+    railOpen: Boolean,
     images: CardImages?,
     mediaPlaying: Boolean,
+    onEvent: (HomeEvent) -> Unit,
 ) {
     val p = laid.params
     val b = laid.blocks[i]
     val h = laid.heights[i]
-    // Category title.
+    val pointerActive = interactive && !railOpen
+    // Category title (hover highlight + click to edit category).
     if (b.titleTop != null) {
         val showIcon = p.showTitleIcon
+        var titleHovered by remember { mutableStateOf(false) }
         Row(
             Modifier
                 .offset(rp(p.rowLeft + if (showIcon) HomeGeometry.TITLE_ICON_X else HomeGeometry.TITLE_TEXT_X_NO_ICON), rp(top + b.titleTop))
                 .height(rp(HomeGeometry.CATEGORY_TITLE_HEIGHT))
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (pointerActive && titleHovered) QPalette.PanelFocusedRow else Color.Transparent)
+                .onPointerHover(enabled = pointerActive && focus.reorderCard == null) { hvr ->
+                    titleHovered = hvr
+                    if (hvr) focus.hoveredRow = i else if (focus.hoveredRow == i && focus.hoveredCardKey == null) focus.hoveredRow = null
+                }
+                .pointerTap(enabled = pointerActive && focus.reorderCard == null) {
+                    focus.row = i
+                    onEvent(HomeEvent.EditCategory(row.id))
+                }
+                .padding(horizontal = 4.dp)
                 .testTag("row_title_" + row.id),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (showIcon) {
-                CategoryIcon(row, rp(HomeGeometry.TITLE_ICON_SIZE), Color.White)
+                CategoryIcon(row, rp(HomeGeometry.TITLE_ICON_SIZE), if (pointerActive && titleHovered) QTheme.colors.accent else Color.White)
                 Spacer(Modifier.width(rp(HomeGeometry.TITLE_TEXT_X - HomeGeometry.TITLE_ICON_X - HomeGeometry.TITLE_ICON_SIZE)))
             }
-            Text(row.title, color = Color.White, style = QTheme.type.rowHeader, maxLines = 1)
+            Text(row.title, color = if (pointerActive && titleHovered) QTheme.colors.accent else Color.White, style = QTheme.type.rowHeader, maxLines = 1)
         }
     }
     // Grid background.
@@ -532,6 +920,9 @@ private fun BoxScope.RowView(
                 .background(Color(row.category.backgroundColor), RoundedCornerShape(rp(h * style.corner / 2 + 2 * p.spacing))),
         )
     }
+    val density = LocalDensity.current
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val currentOnEvent by rememberUpdatedState(onEvent)
     Box(
         Modifier
             .fillMaxSize()
@@ -544,25 +935,101 @@ private fun BoxScope.RowView(
             val x = if (row.isGrid) xs[0] + col * (w + 2 * p.spacing) else xs[j] - scroll
             val drawn = !(row.isGrid && line >= b.lines) && !(x > p.screenW + 50 || x + w < -50)
             if (drawn) key(card.key) {
-            val y = top + b.cardTop(line, p.spacing)
-            val isFocused = cardFocused && j == focusedIndex
-            HomeCard(
-                card, rp(w), rp(h), isFocused, style,
-                pressed = focus.pressed == card.key,
-                animate = interactive,
-                mediaPlaying = mediaPlaying,
-                modifier = Modifier
-                    .offset(rp(x), rp(y))
-                    .then(if (focus.reorderCard == card.key) Modifier.graphicsLayer { translationY = -8f } else Modifier),
-            )
-        } }
+                val y = top + b.cardTop(line, p.spacing)
+                val isFocused = cardFocused && j == focusedIndex
+                val isHovered = pointerActive && focus.hoveredRow == i && focus.hoveredCardKey == card.key
+                val isReorderingThis = focus.reorderCard == card.key
+                val stepPx = with(density) { rp(w).toPx() * 0.55f }.coerceAtLeast(with(density) { 64.dp.toPx() })
+                HomeCard(
+                    card, rp(w), rp(h), isFocused, style,
+                    pressed = focus.pressed == card.key,
+                    animate = interactive,
+                    mediaPlaying = mediaPlaying,
+                    hovered = isHovered,
+                    modifier = Modifier
+                        .offset(rp(x), rp(y))
+                        .then(if (isReorderingThis) Modifier.graphicsLayer { translationY = -8f } else Modifier)
+                        .onPointerHover(enabled = pointerActive && focus.reorderCard == null) { hvr ->
+                            if (hvr) {
+                                focus.hoveredRow = i
+                                focus.hoveredCardKey = card.key
+                            } else if (focus.hoveredCardKey == card.key) {
+                                focus.hoveredCardKey = null
+                                if (focus.hoveredRow == i) focus.hoveredRow = null
+                            }
+                        }
+                        .pointerTapAndLongPress(
+                            enabled = pointerActive && focus.reorderCard == null,
+                            onPressChange = { down ->
+                                if (down) focus.pressed = card.key else if (focus.pressed == card.key) focus.pressed = null
+                            },
+                            onTap = {
+                                focus.region = Region.Rows
+                                focus.row = i
+                                focus.cards[row.id] = j
+                                onEvent(HomeEvent.Open(row, card))
+                            },
+                            onLongPress = {
+                                focus.region = Region.Rows
+                                focus.row = i
+                                focus.cards[row.id] = j
+                                onEvent(HomeEvent.Menu(row, card))
+                            },
+                        )
+                        .then(
+                            if (pointerActive && isReorderingThis) {
+                                Modifier.pointerInput(row.id, card.key, stepPx, rtl) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = true)
+                                        val slop = viewConfiguration.touchSlop
+                                        val startX = down.position.x
+                                        var lastX = startX
+                                        var dragging = false
+                                        var accum = 0f
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Main)
+                                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                            if (!change.pressed || change.isConsumed) break
+                                            if (!dragging) {
+                                                if (abs(change.position.x - startX) > slop) {
+                                                    dragging = true
+                                                    accum = change.position.x - startX
+                                                    change.consume()
+                                                }
+                                            } else {
+                                                accum += change.position.x - lastX
+                                                change.consume()
+                                            }
+                                            if (dragging && abs(accum) >= stepPx) {
+                                                val rawDir = if (accum > 0f) 1 else -1
+                                                val dir = if (rtl) -rawDir else rawDir
+                                                currentOnEvent(HomeEvent.MoveCard(row.id, card.key, dir))
+                                                accum -= rawDir * stepPx
+                                            }
+                                            lastX = change.position.x
+                                        }
+                                    }
+                                }
+                            } else {
+                                Modifier
+                            },
+                        ),
+                )
+            }
+        }
     }
-    // The focused card's title (or a program's info block) under the row.
-    if (focusedRow && p.showCardTitle) {
-        val card = row.items.getOrNull(focusedIndex) ?: return
+    // The hovered or focused card's title (or a program's info block) under the row.
+    val hoveredIdx = if (pointerActive && focus.hoveredRow == i && focus.hoveredCardKey != null) {
+        row.items.indexOfFirst { it.key == focus.hoveredCardKey }.takeIf { it >= 0 }
+    } else {
+        null
+    }
+    val titleIdx = hoveredIdx ?: if (focusedRow) focusedIndex else null
+    if (titleIdx != null && p.showCardTitle) {
+        val card = row.items.getOrNull(titleIdx) ?: return
         val titleX = if (row.isGrid) {
-            val col = focusedIndex % cols
-            xs[0] + col * (laid.widths[i].getOrElse(focusedIndex) { 0f } + 2 * p.spacing)
+            val col = titleIdx % cols
+            xs[0] + col * (laid.widths[i].getOrElse(titleIdx) { 0f } + 2 * p.spacing)
         } else {
             p.rowLeft + HomeGeometry.FIRST_CARD_INSET
         }

@@ -12,14 +12,21 @@ import android.view.KeyEvent as AndroidKeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -31,8 +38,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -45,6 +54,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.cygnusx1.qlauncher.R
 import org.cygnusx1.qlauncher.container
+import org.cygnusx1.qlauncher.ui.components.onPointerHover
+import org.cygnusx1.qlauncher.ui.components.pointerTap
 import org.cygnusx1.qlauncher.ui.theme.MaterialIcon
 import org.cygnusx1.qlauncher.ui.theme.QPalette
 import org.cygnusx1.qlauncher.ui.theme.QTheme
@@ -176,6 +187,7 @@ fun ParentalPrompt(
         modifier
             .fillMaxSize()
             .background(QPalette.ParentalOverlay)
+            .pointerTap(enabled = !busy && !finished && step is PromptStep.Recovery) { finish(true) }
             .onPreviewKeyEvent { ev ->
                 val native = ev.nativeKeyEvent
                 val code = native.keyCode
@@ -267,6 +279,67 @@ fun ParentalPrompt(
                 }
             }
         }
+        // Compact clickable directional pad for AirRemote users without physical D-pad keys.
+        if (step !is PromptStep.Recovery && !busy && !finished) {
+            val showOk = step is PromptStep.Enter || step is PromptStep.Confirm
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 28.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                ParentalPadButton("close", accent = accent, highlight = false, onTap = ::onBack)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ParentalPadButton("keyboard_arrow_up", accent = accent, highlight = false, onTap = { onToken(ParentalToken.Up) })
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ParentalPadButton("keyboard_arrow_left", accent = accent, highlight = false, onTap = { onToken(ParentalToken.Left) })
+                        if (showOk) {
+                            ParentalPadButton("check", accent = accent, highlight = true, onTap = ::onOk)
+                        } else {
+                            Spacer(Modifier.size(40.dp))
+                        }
+                        ParentalPadButton("keyboard_arrow_right", accent = accent, highlight = false, onTap = { onToken(ParentalToken.Right) })
+                    }
+                    ParentalPadButton("keyboard_arrow_down", accent = accent, highlight = false, onTap = { onToken(ParentalToken.Down) })
+                }
+                Spacer(Modifier.width(40.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ParentalPadButton(
+    icon: String,
+    accent: Color,
+    highlight: Boolean,
+    onTap: () -> Unit,
+) {
+    var hovered by remember { mutableStateOf(false) }
+    val bg = when {
+        highlight && hovered -> accent
+        highlight -> accent.copy(alpha = 0.85f)
+        hovered -> Color.White.copy(alpha = 0.28f)
+        else -> Color.White.copy(alpha = 0.12f)
+    }
+    Box(
+        Modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(bg)
+            .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+            .onPointerHover { hovered = it }
+            .pointerTap(onTap = onTap),
+        contentAlignment = Alignment.Center,
+    ) {
+        MaterialIcon(icon, size = 24.dp, tint = if (highlight) Color.Black else Color.White)
     }
 }
 

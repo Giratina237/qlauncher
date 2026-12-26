@@ -160,6 +160,7 @@ fun ImportScreen(source: ImportSource, onDone: () -> Unit) {
                 stringResource(R.string.backup_ok) to { apply(confirm.plan) },
             ),
             returnFocus = replaceRow,
+            onDismiss = { state = confirm.copy(confirming = false) },
         )
     } else {
         null

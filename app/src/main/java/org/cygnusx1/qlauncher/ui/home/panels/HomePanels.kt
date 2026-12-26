@@ -964,6 +964,11 @@ private fun sliderItem(
             modifier = Modifier.fillMaxWidth(),
             height = 20.dp,
             track = 10.dp,
+            enabled = enabled,
+            onStopChange = { stop ->
+                val next = (min + stop).coerceIn(min, max)
+                if (next != value) onChange(next)
+            },
         )
     },
 )

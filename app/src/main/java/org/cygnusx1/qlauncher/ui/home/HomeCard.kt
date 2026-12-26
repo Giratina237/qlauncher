@@ -158,8 +158,10 @@ fun HomeCard(
     animate: Boolean = true,
     /** True while some app plays media in the background (for *Play preview video*). */
     mediaPlaying: Boolean = false,
+    hovered: Boolean = false,
 ) {
-    val zoomTarget = if (focused && (item.kind != CardKind.Program || style.programZoom)) style.zoom else 1f
+    val active = focused || hovered
+    val zoomTarget = if (active && (item.kind != CardKind.Program || style.programZoom)) style.zoom else 1f
     val scale by animateFloatAsState(zoomTarget, tween(if (animate) 150 else 0), label = "zoom")
     // The card's own colour, read from its picture; null until it is known.
     var cardColor by remember(item.key) { mutableStateOf<Color?>(null) }
@@ -172,8 +174,8 @@ fun HomeCard(
     val cardHPx = with(density) { height.roundToPx() }
     val cardRatio = if (cardHPx != 0) (cardWPx / cardHPx).toFloat() else 0f
     val baseBg = when {
-        focused && style.override == 2 -> style.focusedBackground
-        focused && style.override == 1 -> style.iconTint ?: cardColor ?: style.background
+        active && style.override == 2 -> style.focusedBackground
+        active && style.override == 1 -> style.iconTint ?: cardColor ?: style.background
         else -> style.background
     }
     val animatedBg by animateColorAsState(baseBg, tween(if (animate) 1000 else 0), label = "cardBg")
@@ -208,7 +210,7 @@ fun HomeCard(
     val paintedBg = if (seeThrough) Color.Transparent else bg
     // No shadow behind an icon set's icon: with no card, the shadow of the card's box shows
     // through it. The zoom and the title still mark the focused card.
-    val effectShown = focused && style.effect != 0 && outlineAlpha > 0f && !item.transparentImage
+    val effectShown = active && style.effect != 0 && outlineAlpha > 0f && !item.transparentImage
     val ambient = when {
         style.effect == 2 -> glowBase
         darkShadows -> AMBIENT_SHADOW
@@ -248,7 +250,7 @@ fun HomeCard(
     Box(
         modifier
             .size(width, height)
-            .zIndex(if (focused) 1f else 0f)
+            .zIndex(when { hovered -> 2f; focused -> 1f; else -> 0f })
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -284,13 +286,13 @@ fun HomeCard(
             .testTag("card_" + item.key),
     ) {
         CardContent(
-            item, focused, style, cardWPx, cardHPx, cardRatio,
-            play = focused && animate,
+            item, active, style, cardWPx, cardHPx, cardRatio,
+            play = active && animate,
             onCardColor = { c -> cardColor = c },
             onImageAlpha = { a -> imageHasAlpha = a },
         )
         val preview = item.program?.previewVideoUri
-        if (focused && animate && preview != null && (style.playPreview == 1 || (style.playPreview == 2 && !mediaPlaying))) {
+        if (active && animate && preview != null && (style.playPreview == 1 || (style.playPreview == 2 && !mediaPlaying))) {
             PreviewVideo(preview, Modifier.fillMaxSize())
         }
         if (item.kind == CardKind.Program) ProgramExtras(item, style, width, radius)

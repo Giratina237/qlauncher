@@ -160,6 +160,8 @@ fun ColorPickerPanel(
     var alpha by remember { mutableIntStateOf(start.third) }
     var dynamic by remember { mutableStateOf(initial == ColorKey.UNSET || (initial != 0 && initial and 1 == 1)) }
     var focus by remember { mutableStateOf(PickerFocus.Luminance) }
+    var hoveredSwatch by remember { mutableStateOf<Int?>(null) }
+    var hoveredPart by remember { mutableStateOf<PickerFocus?>(null) }
     var bubble by remember { mutableStateOf<PickerFocus?>(null) }
     var bubbleStamp by remember { mutableLongStateOf(0L) }
     val fr = remember { FocusRequester() }
@@ -228,6 +230,10 @@ fun ColorPickerPanel(
 
     fun onKey(e: KeyEvent): Boolean {
         val down = e.type == KeyEventType.KeyDown
+        if (down) {
+            hoveredSwatch = null
+            hoveredPart = null
+        }
         return when (e.key) {
             Key.DirectionUp -> { if (down) vertical(-1); true }
             Key.DirectionDown -> { if (down) vertical(1); true }
@@ -257,20 +263,28 @@ fun ColorPickerPanel(
             val x = 20.dp + 35.5.dp * (i % ColorPickerModel.COLUMNS)
             val y = 20.dp + 35.5.dp * (i / ColorPickerModel.COLUMNS)
             val selected = i == swatch
+            val hovered = i == hoveredSwatch
             Box(
                 Modifier
                     .offset(x, y)
                     .size(28.dp)
                     .then(
-                        if (selected) {
-                            Modifier.border(2.dp, if (focus == PickerFocus.Swatches) Color.White else Color.White.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                        } else {
-                            Modifier
+                        when {
+                            hovered || (selected && focus == PickerFocus.Swatches) -> Modifier.border(2.dp, Color.White, RoundedCornerShape(8.dp))
+                            selected -> Modifier.border(2.dp, Color.White.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                            else -> Modifier
                         },
                     )
-                    .padding(if (selected) 3.dp else 0.dp)
-                    .clip(RoundedCornerShape(if (selected) 6.dp else 8.dp))
+                    .padding(if (selected || hovered) 3.dp else 0.dp)
+                    .clip(RoundedCornerShape(if (selected || hovered) 6.dp else 8.dp))
                     .background(if (i == ColorPickerModel.TRANSPARENT_INDEX) Color.White else Color(c))
+                    .onPointerHover { h ->
+                        if (h) hoveredSwatch = i else if (hoveredSwatch == i) hoveredSwatch = null
+                    }
+                    .pointerTap {
+                        swatch = i
+                        focus = PickerFocus.Swatches
+                    }
                     .testTag("swatch_$i"),
                 contentAlignment = Alignment.Center,
             ) {
@@ -296,7 +310,23 @@ fun ColorPickerPanel(
                 origin = 0.5f,
                 stops = 41,
                 bubble = if (bubble == PickerFocus.Luminance) luminance.toString() else null,
-                focused = focus == PickerFocus.Luminance,
+                focused = focus == PickerFocus.Luminance || hoveredPart == PickerFocus.Luminance,
+                onHover = { h ->
+                    if (h) hoveredPart = PickerFocus.Luminance else if (hoveredPart == PickerFocus.Luminance) hoveredPart = null
+                },
+                onStopChange = { stop ->
+                    luminance = (-100 + stop * 5).coerceIn(-100, 100)
+                    focus = PickerFocus.Luminance
+                    bubble = PickerFocus.Luminance
+                    bubbleStamp = System.nanoTime()
+                },
+                onInteractionChanged = { active ->
+                    if (active) {
+                        focus = PickerFocus.Luminance
+                        bubble = PickerFocus.Luminance
+                        bubbleStamp = System.nanoTime()
+                    }
+                },
             )
             PickerSlider(
                 label = stringResource(R.string.color_opacity),
@@ -305,7 +335,23 @@ fun ColorPickerPanel(
                 origin = 0f,
                 stops = 52,
                 bubble = if (bubble == PickerFocus.Opacity) alpha.toString() else null,
-                focused = focus == PickerFocus.Opacity,
+                focused = focus == PickerFocus.Opacity || hoveredPart == PickerFocus.Opacity,
+                onHover = { h ->
+                    if (h) hoveredPart = PickerFocus.Opacity else if (hoveredPart == PickerFocus.Opacity) hoveredPart = null
+                },
+                onStopChange = { stop ->
+                    alpha = (stop * 5).coerceIn(0, 255)
+                    focus = PickerFocus.Opacity
+                    bubble = PickerFocus.Opacity
+                    bubbleStamp = System.nanoTime()
+                },
+                onInteractionChanged = { active ->
+                    if (active) {
+                        focus = PickerFocus.Opacity
+                        bubble = PickerFocus.Opacity
+                        bubbleStamp = System.nanoTime()
+                    }
+                },
             )
         }
         if (allowDynamic && !transparent) {
@@ -315,7 +361,14 @@ fun ColorPickerPanel(
                 Modifier
                     .offset(0.dp, 364.dp)
                     .width(PanelDimens.Width)
-                    .background(if (focus == PickerFocus.Dynamic) QPalette.PanelFocusedRow else Color.Transparent)
+                    .background(if (focus == PickerFocus.Dynamic || hoveredPart == PickerFocus.Dynamic) QPalette.PanelFocusedRow else Color.Transparent)
+                    .onPointerHover { h ->
+                        if (h) hoveredPart = PickerFocus.Dynamic else if (hoveredPart == PickerFocus.Dynamic) hoveredPart = null
+                    }
+                    .pointerTap {
+                        focus = PickerFocus.Dynamic
+                        dynamic = !dynamic
+                    }
                     .padding(horizontal = 16.dp, vertical = 6.dp)
                     .testTag("color_dynamic"),
             ) {
@@ -326,18 +379,48 @@ fun ColorPickerPanel(
                 SettingsSwitch(dynamic, true, Modifier.align(Alignment.CenterEnd))
             }
         }
-        PickerButton(stringResource(R.string.settings_cancel), 71.dp, focus == PickerFocus.Cancel, "color_cancel")
-        PickerButton(stringResource(R.string.settings_ok), 161.dp, focus == PickerFocus.Ok, "color_ok")
+        PickerButton(
+            text = stringResource(R.string.settings_cancel),
+            x = 71.dp,
+            focused = focus == PickerFocus.Cancel || hoveredPart == PickerFocus.Cancel,
+            tag = "color_cancel",
+            onHover = { h ->
+                if (h) hoveredPart = PickerFocus.Cancel else if (hoveredPart == PickerFocus.Cancel) hoveredPart = null
+            },
+            onClick = onCancel,
+        )
+        PickerButton(
+            text = stringResource(R.string.settings_ok),
+            x = 161.dp,
+            focused = focus == PickerFocus.Ok || hoveredPart == PickerFocus.Ok,
+            tag = "color_ok",
+            onHover = { h ->
+                if (h) hoveredPart = PickerFocus.Ok else if (hoveredPart == PickerFocus.Ok) hoveredPart = null
+            },
+            onClick = { onResult(ColorPickerModel.compose(swatch, luminance, alpha, allowDynamic && dynamic)) },
+        )
     }
 }
 
 @Composable
-private fun PickerSlider(label: String, y: androidx.compose.ui.unit.Dp, position: Float, origin: Float, stops: Int, bubble: String?, focused: Boolean) {
+private fun PickerSlider(
+    label: String,
+    y: androidx.compose.ui.unit.Dp,
+    position: Float,
+    origin: Float,
+    stops: Int,
+    bubble: String?,
+    focused: Boolean,
+    onHover: (Boolean) -> Unit,
+    onStopChange: (Int) -> Unit,
+    onInteractionChanged: (Boolean) -> Unit,
+) {
     Box(
         Modifier
             .offset(0.dp, y)
             .width(PanelDimens.Width)
-            .background(if (focused) QPalette.PanelFocusedRow else Color.Transparent),
+            .background(if (focused) QPalette.PanelFocusedRow else Color.Transparent)
+            .onPointerHover(onHover = onHover),
     ) {
         Text(label, color = Color.White, style = QTheme.type.panelRow, modifier = Modifier.padding(start = 16.dp, top = 4.dp))
         StepSlider(
@@ -348,18 +431,29 @@ private fun PickerSlider(label: String, y: androidx.compose.ui.unit.Dp, position
             modifier = Modifier
                 .padding(start = 30.dp, end = 30.dp, top = 32.dp, bottom = 4.dp)
                 .fillMaxWidth(),
+            onStopChange = onStopChange,
+            onInteractionChanged = onInteractionChanged,
         )
     }
 }
 
 @Composable
-private fun PickerButton(text: String, x: androidx.compose.ui.unit.Dp, focused: Boolean, tag: String) {
+private fun PickerButton(
+    text: String,
+    x: androidx.compose.ui.unit.Dp,
+    focused: Boolean,
+    tag: String,
+    onHover: (Boolean) -> Unit,
+    onClick: () -> Unit,
+) {
     Box(
         Modifier
             .offset(x, 443.5.dp)
             .size(88.dp, 47.dp)
             .clip(RoundedCornerShape(50))
             .background(if (focused) Color.White.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.08f))
+            .onPointerHover(onHover = onHover)
+            .pointerTap(onTap = onClick)
             .testTag(tag),
         contentAlignment = Alignment.Center,
     ) {
