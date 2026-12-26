@@ -36,12 +36,13 @@ android {
     }
 
     defaultConfig {
-        applicationId = "org.cygnusx1.qlauncher"
+        applicationId = "org.cygnusx1.qlauncher.beta"
         minSdk = 24
         targetSdk = 36
         versionCode = 2
         versionName = "0.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        manifestPlaceholders["appName"] = "QLauncher Beta"
 
         // The content of the universal APK
         ndk {

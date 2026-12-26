@@ -106,7 +106,7 @@
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:requestLegacyExternalStorage="true"
-        android:label="@string/app_name"
+        android:label="${appName}"
         android:supportsRtl="true"
         android:theme="@style/Theme.QLauncher"
         tools:targetApi="36">
@@ -220,7 +220,7 @@
         <service
             android:name=".system.QLAccessibilityService"
             android:exported="false"
-            android:label="@string/app_name"
+            android:label="${appName}"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />
@@ -233,7 +233,7 @@
         <service
             android:name=".system.QLNotificationListener"
             android:exported="false"
-            android:label="@string/app_name"
+            android:label="${appName}"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
